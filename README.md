@@ -12,10 +12,10 @@ As mensagens, valores, IDs e credenciais apresentados nesta documentação são 
 
 | Item | Status |
 | --- | --- |
-| Versão atual | v1.0.0 |
-| Status | MVP concluído |
+| Versão do MVP | v1.0.0 |
+| Evolução atual | V2.1: núcleo de compromissos e receitas previstas implementado; uso pelo bot ainda não integrado |
 | Foco | Uso pessoal e portfólio |
-| Próxima etapa | V2 |
+| Próxima etapa | Validação controlada da persistência em ambiente de desenvolvimento |
 | Repositório | `financeirane-ai-agent` |
 
 ## 🎯 Objetivo
@@ -45,13 +45,15 @@ A FinanceirAne interpreta a mensagem, valida os campos e grava os dados de forma
 - Suporte a compras parceladas.
 - Cálculo de parcelas usando centavos inteiros para evitar erros de ponto flutuante.
 - Distribuição dos centavos restantes entre as primeiras parcelas.
-- Escrita em lote de parcelas no Google Sheets com `insert_rows`.
+- Escrita em lote de parcelas no Google Sheets com `append_rows`.
 - Retry com backoff progressivo para falhas transitórias do Google Sheets.
 - Sanitização contra formula injection em textos enviados para a planilha.
 - Restrição de acesso por `AUTHORIZED_CHAT_IDS`.
 - Comandos `/id` e `/meu_id` para descobrir o ID do usuário/chat.
 - Inicialização do bot organizada em funções testáveis.
 - Base inicial de testes automatizados com pytest.
+
+O pacote também contém modelos e repositórios para compromissos financeiros e receitas previstas. Esses recursos ainda não são comandos do bot nem alteram automaticamente as movimentações realizadas.
 
 ## 🏗️ Arquitetura atual
 
@@ -84,6 +86,7 @@ Google Sheets
 | `src/financeirane/logging_config.py` | Configura logging, mascaramento de IDs e helpers de duração. |
 | `src/financeirane/sheets_service.py` | Conecta ao Google Sheets, consulta registros e persiste movimentações. |
 | `src/financeirane/domain/` | Define modelos, validações e exceções de domínio. |
+| `src/financeirane/repositories/` | Define contratos e implementações em memória e Google Sheets para compromissos e receitas previstas. |
 | `ai_service.py`, `sheets_service.py`, `config.py`, `logging_config.py`, `models.py`, `validators.py`, `exceptions.py` | Wrappers temporários de compatibilidade para imports antigos. |
 | `tests/` | Contém testes automatizados com pytest. |
 | `scripts/teste_gemini.py` | Lista modelos disponíveis para a chave Gemini configurada. |
@@ -140,11 +143,19 @@ As credenciais permanecem armazenadas localmente na máquina/instância e não f
 │       ├── interfaces/
 │       │   ├── __init__.py
 │       │   └── telegram_bot.py
-│       └── domain/
+│       ├── domain/
+│       │   ├── __init__.py
+│       │   ├── compromissos.py
+│       │   ├── exceptions.py
+│       │   ├── models.py
+│       │   ├── receitas_previstas.py
+│       │   └── validators.py
+│       └── repositories/
 │           ├── __init__.py
-│           ├── exceptions.py
-│           ├── models.py
-│           └── validators.py
+│           ├── compromissos.py
+│           ├── compromissos_sheets.py
+│           ├── receitas_previstas.py
+│           └── receitas_previstas_sheets.py
 ├── scripts/
 │   └── teste_gemini.py
 ├── tests/
@@ -154,6 +165,12 @@ As credenciais permanecem armazenadas localmente na máquina/instância e não f
 │   ├── test_logging_config.py
 │   ├── test_main_handlers.py
 │   ├── test_package_import.py
+│   ├── test_compromissos.py
+│   ├── test_receitas_previstas.py
+│   ├── test_repositorio_compromissos.py
+│   ├── test_repositorio_compromissos_sheets.py
+│   ├── test_repositorio_receitas_previstas.py
+│   ├── test_repositorio_receitas_previstas_sheets.py
 │   ├── test_sheets_service.py
 │   ├── test_sheets_utils.py
 │   └── test_validators.py
@@ -217,8 +234,10 @@ Crie um arquivo `.env` na raiz do projeto usando `.env.example` como referência
 TELEGRAM_TOKEN=1234567890:telegram_token_ficticio
 GEMINI_API_KEY=gemini_api_key_ficticia
 AUTHORIZED_CHAT_IDS=123456789,987654321
+APP_ENV=development
 GOOGLE_CREDENTIALS_FILE=credenciais.json
 SPREADSHEET_NAME=Financeirane
+SPREADSHEET_ID=
 LOG_LEVEL=INFO
 ```
 
@@ -227,8 +246,10 @@ LOG_LEVEL=INFO
 | `TELEGRAM_TOKEN` | Sim | Token do bot Telegram. |
 | `GEMINI_API_KEY` | Sim | Chave da API Gemini. |
 | `AUTHORIZED_CHAT_IDS` | Recomendado | IDs autorizados a usar o bot, separados por vírgula. |
+| `APP_ENV` | Não | `development` (padrão) ou `production`. |
 | `GOOGLE_CREDENTIALS_FILE` | Não | Caminho do JSON da conta de serviço. Padrão: `credenciais.json`. |
-| `SPREADSHEET_NAME` | Não | Nome da planilha. Padrão: `Financeirane`. |
+| `SPREADSHEET_NAME` | Não | Nome da planilha, usado como fallback em desenvolvimento. Padrão: `Financeirane`. |
+| `SPREADSHEET_ID` | Obrigatório em produção | Identificador da planilha; quando preenchido, a conexão usa `open_by_key`. Deixe vazio para usar o nome em desenvolvimento. |
 | `LOG_LEVEL` | Não | Nível de log. Aceita `DEBUG`, `INFO`, `WARNING`, `ERROR` e `CRITICAL`. Padrão: `INFO`. |
 
 Nunca use valores reais no `.env.example`. O arquivo `.env` local não deve ser versionado.
@@ -287,17 +308,17 @@ python scripts/teste_gemini.py
 3. Crie uma conta de serviço.
 4. Baixe o arquivo JSON de credenciais.
 5. Salve o arquivo localmente como `credenciais.json`, ou ajuste `GOOGLE_CREDENTIALS_FILE`.
-6. Crie uma planilha com o nome definido em `SPREADSHEET_NAME`.
+6. Em desenvolvimento, configure `SPREADSHEET_ID` ou crie uma planilha com o nome definido em `SPREADSHEET_NAME`. Em produção, `SPREADSHEET_ID` é obrigatório.
 7. Compartilhe a planilha com o e-mail da conta de serviço.
 
 Nunca versione `credenciais.json`.
 
 ### Formato esperado da planilha
 
-A primeira aba da planilha deve conter este cabeçalho na primeira linha:
+A primeira aba, usada para movimentações realizadas, deve ter estas colunas nesta ordem:
 
 ```text
-Data | Tipo | Valor | Descricao | Parcelas | Categoria
+Data | Tipo | Valor | Descrição | Parcelas | Categoria | Forma de pagamento | Conta/Cartão
 ```
 
 | Coluna | Exemplo | Observação |
@@ -305,11 +326,13 @@ Data | Tipo | Valor | Descricao | Parcelas | Categoria
 | `Data` | `25/07/2026` | Formato `DD/MM/AAAA`. |
 | `Tipo` | `gasto` | Valores aceitos: `gasto` ou `receita`. |
 | `Valor` | `33,34` | Usa vírgula decimal. |
-| `Descricao` | `Mercado` | Texto sanitizado antes da escrita. |
+| `Descrição` | `Mercado` | Texto sanitizado antes da escrita. |
 | `Parcelas` | `3` | Inteiro entre `1` e `MAX_PARCELAS`. |
 | `Categoria` | `Feira` | Deve estar em `CATEGORIAS_PERMITIDAS`. |
+| `Forma de pagamento` | `Pix` | `Crédito`, `Débito`, `Pix` ou `Dinheiro`. |
+| `Conta/Cartão` | `Banco do Brasil` | Valor permitido em `CONTAS_CARTOES_PERMITIDOS`. |
 
-Os registros novos são inseridos a partir da linha 2. Em compras parceladas, cada parcela vira uma linha, com descrição indicando `Parcela 1/N`, `Parcela 2/N` e assim por diante.
+Os registros novos são adicionados ao final da primeira aba. Em compras parceladas, cada parcela vira uma linha, com descrição indicando `Parcela 1/N`, `Parcela 2/N` e assim por diante. `sheets_service.py` acessa essa aba por `sheet1`; não seleciona a aba pelo nome nem valida seu cabeçalho como fazem os novos adaptadores.
 
 Para evitar erros de ponto flutuante, o valor total é convertido para centavos inteiros antes da divisão. Os centavos restantes são distribuídos entre as primeiras parcelas. Por exemplo, R$ 100,00 em 3 parcelas gera:
 
@@ -319,11 +342,26 @@ Para evitar erros de ponto flutuante, o valor total é convertido para centavos 
 33,33
 ```
 
-A soma das parcelas é exatamente igual a R$ 100,00. As linhas de uma compra parcelada são gravadas em uma única chamada `insert_rows`, reduzindo o risco de gravação parcial causada por loops de escrita na aplicação.
+A soma das parcelas é exatamente igual a R$ 100,00. As linhas de uma compra parcelada são gravadas em uma única chamada `append_rows`, reduzindo o risco de gravação parcial causada por loops de escrita na aplicação.
 
 O Google Sheets não oferece transação real nem rollback. A escrita em lote melhora a atomicidade no nível da aplicação, mas não substitui uma transação de banco de dados.
 
-O adaptador de repositório de compromissos usa uma aba separada chamada `Compromissos`, criada manualmente com o cabeçalho `ID | Descrição | Valor | Vencimento | Tipo | Status`. Ele não altera a aba de movimentações nem cria lançamentos automaticamente. O Google Sheets não oferece atualização condicional por UUID: mesmo verificando o ID antes da escrita, edições concorrentes da aba podem causar inconsistências. Nesta etapa, pressupõe-se uma única instância realizando escritas automáticas.
+### Compromissos e receitas previstas
+
+Uma **movimentação realizada** registra dinheiro efetivamente recebido (`receita`) ou gasto (`gasto`) na primeira aba. Um **compromisso financeiro** representa uma obrigação a pagar; uma **receita prevista** representa dinheiro esperado, ainda não recebido e que não deve ser contado como disponível. Nenhum dos dois cria uma movimentação automaticamente. Marcar um compromisso como pago altera apenas seu estado; não lança uma despesa realizada.
+
+Os adaptadores de repositório usam abas próprias, que precisam ser criadas **manualmente** na planilha antes do uso. Não criam abas nem modificam a primeira aba:
+
+| Aba | Cabeçalho exato, na ordem exigida |
+| --- | --- |
+| `Compromissos` | `ID | Descrição | Valor | Vencimento | Tipo | Status` |
+| `Receitas Previstas` | `ID | Descrição | Valor previsto | Data prevista | Status` |
+
+Nessas duas abas, `ID` é um UUID textual, por exemplo `00000000-0000-4000-8000-000000000001`. Valores são gravados com duas casas e vírgula decimal (`1.234,56`); datas usam `DD/MM/AAAA`. `Compromissos` aceita os tipos `conta`, `assinatura`, `parcela` e `outro`, e os estados `pendente` e `pago`. `Receitas Previstas` aceita apenas o estado `prevista`. O cabeçalho e os registros lidos são validados; UUID duplicado ou dados inválidos impedem a operação.
+
+Os adaptadores oferecem criar, buscar, listar e atualizar por UUID, mas **não estão integrados aos comandos do Telegram**. Não é possível cadastrar ou consultar compromissos e receitas previstas pelo bot nesta etapa; tampouco há confirmação de recebimento, vínculo com receitas realizadas ou recorrência. A validação em uma planilha de desenvolvimento com a API real permanece pendente.
+
+Em criações com timeout, o adaptador tenta confirmar o UUID gravado sem repetir automaticamente a escrita. Quando não consegue confirmar, a exceção de criação indeterminada preserva esse UUID para reconciliação antes de qualquer nova tentativa. O Google Sheets não oferece atualização condicional por UUID nem transação entre abas: mesmo verificando o ID antes da atualização, edições concorrentes podem causar inconsistências. A implementação pressupõe uma única instância realizando escritas automáticas.
 
 ## ▶️ Como executar
 
@@ -424,6 +462,9 @@ python -m py_compile main.py ai_service.py sheets_service.py models.py validator
 | `tests/test_config.py` | Parsing de `AUTHORIZED_CHAT_IDS`. |
 | `tests/test_logging_config.py` | Configuração de logs, nível por ambiente, mascaramento e duração. |
 | `tests/test_main_handlers.py` | Fluxo de autorização e respostas iniciais do Telegram. |
+| `tests/test_compromissos.py`, `tests/test_receitas_previstas.py` | Modelos, validações e estados do novo domínio. |
+| `tests/test_repositorio_compromissos.py`, `tests/test_repositorio_receitas_previstas.py` | Contratos e repositórios em memória. |
+| `tests/test_repositorio_compromissos_sheets.py`, `tests/test_repositorio_receitas_previstas_sheets.py` | Adaptadores Sheets com operações externas mockadas. |
 | `tests/test_sheets_utils.py` | Utilitários puros de datas, valores, texto e normalização. |
 | `tests/test_validators.py` | Validações de domínio e `RegistroFinanceiro`. |
 
@@ -505,6 +546,7 @@ Política de logs:
 ## ⚠️ Limitações atuais
 
 - O Google Sheets não oferece transações reais nem rollback.
+- Compromissos e receitas previstas ainda não estão disponíveis no Telegram; seus adaptadores Sheets não foram validados contra uma planilha real de desenvolvimento.
 - A interpretação depende da resposta do Gemini e das regras do prompt.
 - A aplicação está configurada para uso pessoal e uma planilha.
 - As consultas atuais focam em gastos por período.
