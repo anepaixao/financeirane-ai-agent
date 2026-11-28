@@ -1,8 +1,8 @@
 # Arquitetura Técnica da FinanceirAne
 
-Este documento descreve a arquitetura atual da FinanceirAne e propõe uma migração incremental para um layout de pacote em `src/financeirane/`.
+Este documento descreve a arquitetura atual da FinanceirAne, incluindo a persistência adicionada na Sprint 4. O plano de migração para `src/financeirane/` abaixo registra fases já realizadas e propostas futuras.
 
-O objetivo é orientar evolução técnica sem executar uma migração agora, sem alterar comportamento funcional e sem criar um big-bang refactor.
+O objetivo é orientar a evolução técnica sem confundir infraestrutura implementada com funcionalidades já disponíveis no Telegram.
 
 ## Visão Geral
 
@@ -45,6 +45,8 @@ Google Sheets
         ↓
 resposta formatada para Telegram
 ```
+
+Os fluxos acima usam somente a aba de movimentações realizadas. Os repositórios de `Compromissos` e `Receitas Previstas` existem no pacote, mas ainda não são chamados pela interface Telegram.
 
 ## Pontos De Entrada
 
@@ -101,6 +103,20 @@ financeirane.domain.validators
 ├── financeirane.domain.models
 └── datetime
 
+financeirane.domain.compromissos / financeirane.domain.receitas_previstas
+└── financeirane.domain.exceptions
+
+financeirane.repositories.compromissos / financeirane.repositories.receitas_previstas
+├── respectivo modelo de domínio
+├── financeirane.domain.exceptions
+└── biblioteca padrão: dataclasses, typing.Protocol, uuid
+
+financeirane.repositories.compromissos_sheets / financeirane.repositories.receitas_previstas_sheets
+├── respectivo modelo e contrato de repositório
+├── financeirane.domain.exceptions
+├── gspread
+└── biblioteca padrão e requests.exceptions.Timeout
+
 config.py
 └── financeirane.config
 
@@ -138,6 +154,8 @@ financeirane.logging_config
 - `financeirane.sheets_service -> financeirane.config`: credenciais, nome da planilha, categorias, tipos e limite de parcelas.
 - `financeirane.sheets_service -> financeirane.logging_config`: duração de operações.
 - `financeirane.domain.validators -> financeirane.config`: categorias, tipos e limite de parcelas.
+- `financeirane.repositories.* -> financeirane.domain`: os contratos, repositórios em memória e adaptadores usam modelos e exceções do domínio; o domínio não importa `gspread`.
+- `financeirane.repositories.*_sheets -> gspread`: acesso apenas às abas nomeadas `Compromissos` e `Receitas Previstas`.
 
 Acoplamentos relevantes:
 
@@ -159,6 +177,10 @@ Acoplamentos relevantes:
 | `src/financeirane/sheets_service.py` | Persistir e consultar Google Sheets | Retry, backoff, cálculo de parcelas, sanitização, formatação de resposta | Funcional, mas mistura repositório, regras financeiras e apresentação | Alto |
 | `src/financeirane/domain/validators.py` | Validar regras de negócio | Uso de categorias/tipos configurados | Bem delimitado para o MVP, com dependência temporária de `financeirane.config` | Baixo |
 | `src/financeirane/domain/models.py` | Modelo de domínio | Nenhuma relevante | Bem delimitado | Baixo |
+| `src/financeirane/domain/compromissos.py` | Modelo imutável de obrigações a pagar | Transições de estado e cálculo determinístico de atraso | Independente de integrações | Baixo |
+| `src/financeirane/domain/receitas_previstas.py` | Modelo imutável de valores esperados | Validação monetária, data e estado `prevista` | Independente de integrações | Baixo |
+| `src/financeirane/repositories/compromissos.py` e `receitas_previstas.py` | Contratos `Protocol` e repositórios em memória | UUID fora dos modelos de domínio | Separados de Sheets | Baixo |
+| `src/financeirane/repositories/compromissos_sheets.py` e `receitas_previstas_sheets.py` | Persistência em abas específicas do Sheets | Serialização, validação de leitura e reconciliação após timeout | Adaptadores de infraestrutura, ainda fora do fluxo Telegram | Médio |
 | `src/financeirane/domain/exceptions.py` | Exceções customizadas | Nenhuma relevante | Bem delimitado | Baixo |
 | `src/financeirane/config.py` | Configuração via ambiente | Validação em import e constantes de domínio | Útil, mas com efeito colateral no import | Médio |
 | `src/financeirane/logging_config.py` | Configuração e helpers de logging | Mascaramento de IDs e medição de duração | Bem delimitado | Baixo |
@@ -170,13 +192,34 @@ A estrutura atual é uma arquitetura plana por módulos, com separação pragmá
 
 O que existe de fato:
 
-- Domínio simples: `src/financeirane/domain/models.py`, `src/financeirane/domain/validators.py`, `src/financeirane/domain/exceptions.py`.
+- Domínio simples: `src/financeirane/domain/models.py`, `compromissos.py`, `receitas_previstas.py`, `validators.py` e `exceptions.py`.
 - Interface Telegram e orquestração atual: `src/financeirane/interfaces/telegram_bot.py`.
 - Entry point real: `src/financeirane/main.py`; `main.py` permanece como compatibilidade.
 - Integração com IA: `src/financeirane/ai_service.py`, com wrapper temporário na raiz.
-- Integração com persistência: `src/financeirane/sheets_service.py`, com wrapper temporário na raiz.
+- Integração com persistência: `src/financeirane/sheets_service.py` para movimentações realizadas, com wrapper temporário na raiz; adaptadores em `src/financeirane/repositories/` para compromissos e receitas previstas, ainda não integrados ao bot.
 - Configuração e observabilidade: `src/financeirane/config.py`, `src/financeirane/logging_config.py`, com wrappers temporários na raiz.
 - Testes automatizados cobrindo fluxos principais e utilitários.
+
+## Persistência Financeira Da Sprint 4
+
+`RegistroFinanceiro` representa uma movimentação já realizada (`gasto` ou `receita`) na primeira aba da planilha. `CompromissoFinanceiro` representa uma obrigação a pagar; `ReceitaPrevista` representa uma entrada esperada, não dinheiro recebido ou disponível. Essas previsões não são somadas às movimentações realizadas. Marcar um compromisso como `pago` altera somente o objeto de domínio; não cria uma linha de despesa em `Movimentações`.
+
+Os dois novos modelos usam `@dataclass(frozen=True)`, `Decimal` positivo arredondado para duas casas com `ROUND_HALF_UP` e `date` puro. Compromissos têm tipo `conta`, `assinatura`, `parcela` ou `outro` e estado `pendente` ou `pago`; atraso é calculado por `esta_atrasado(data_referencia)` sem persistir um terceiro estado. Receitas previstas têm somente o estado `prevista`: confirmação de recebimento e recorrência ainda não foram implementadas.
+
+Cada modelo permanece independente de Google Sheets. Os contratos `RepositorioCompromissos` e `RepositorioReceitasPrevistas` usam `Protocol` e têm implementações em memória e em Sheets. `CompromissoIdentificado` e `ReceitaPrevistaIdentificada` associam um UUID ao modelo sem inserir o identificador na dataclass de domínio. `salvar()` sempre cria uma nova ocorrência com novo UUID, mesmo para dados iguais; `atualizar(identificador, objeto)` substitui a ocorrência existente preservando esse UUID. `buscar()` e `listar()` recuperam os registros, e identificadores inexistentes ou inválidos geram erros explícitos.
+
+Os adaptadores selecionam por nome duas abas **criadas manualmente**, sem usar `sheet1`:
+
+| Aba | Cabeçalho exato | Valores persistidos |
+| --- | --- | --- |
+| `Compromissos` | `ID | Descrição | Valor | Vencimento | Tipo | Status` | UUID textual, valor brasileiro, data `DD/MM/AAAA`, tipo e status pelos valores dos enums |
+| `Receitas Previstas` | `ID | Descrição | Valor previsto | Data prevista | Status` | UUID textual, valor brasileiro, data `DD/MM/AAAA`, status `prevista` |
+
+As leituras validam cabeçalhos, formatos, dados do domínio e UUIDs duplicados. Linhas vazias intermediárias não mudam o número físico usado em atualizações. Antes de atualizar, o adaptador confere novamente o UUID da célula; se a linha mudou, relê e tenta localizar o registro novamente, sem usar a posição como identidade.
+
+Na criação, `append_row` é chamado uma vez com `value_input_option="RAW"`. Após um timeout, o adaptador relê a aba e procura o UUID original: retorna o registro apenas se os dados corresponderem; se não puder confirmar, lança uma exceção de criação indeterminada que mantém o UUID e o timeout para reconciliação. Não repete automaticamente a escrita. Dados divergentes ou UUID duplicado continuam sendo erros explícitos.
+
+Google Sheets não oferece transações ou atualização condicional atômica por UUID. Entre a conferência da célula e `update`, edições concorrentes podem causar inconsistência; a premissa atual é uma única instância realizando escritas automáticas. Os adaptadores foram testados com chamadas externas mockadas, mas a validação controlada contra uma planilha de desenvolvimento ainda está pendente. Eles não foram ligados ao Telegram, Gemini ou à aba de movimentações realizadas.
 
 ## Dependências Externas
 
@@ -350,10 +393,10 @@ Essa estrutura não deve ser criada de uma vez. O alvo é separar responsabilida
 - Usar Google Sheets como persistência atual do MVP.
 - Manter Gemini como camada de interpretação, não como fonte de verdade de regras de negócio.
 - Validar dados da IA antes da persistência.
-- Registrar compras parceladas em lote com `insert_rows`.
+- Registrar compras parceladas em lote com `append_rows`.
 - Usar Telegram como adapter principal de interface.
 - Adotar layout `src/financeirane/` de forma incremental.
-- Criar ou não uma abstração de repositório antes de trocar persistência.
+- Manter contratos `Protocol` e UUIDs externos aos modelos para compromissos e receitas previstas.
 - Manter logging em texto estruturado, sem JSON logs nesta etapa.
 - Manter autorização por `AUTHORIZED_CHAT_IDS` para uso pessoal.
 
