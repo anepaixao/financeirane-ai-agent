@@ -424,6 +424,36 @@ def test_timeout_na_escrita_e_falha_na_leitura_preserva_uuid_e_causas(monkeypatc
     assert aba.get_all_values.call_count == 2
 
 
+@pytest.mark.parametrize(
+    "linhas_confirmacao",
+    [
+        [["ID", "Valor"]],
+        [
+            CABECALHO.copy(),
+            [str(ID_1), "Internet", "116,50", "31/02/2026", "assinatura", "pendente"],
+        ],
+    ],
+)
+def test_timeout_com_confirmacao_estruturalmente_invalida_preserva_uuid_e_causas(
+    monkeypatch, linhas_confirmacao
+):
+    repositorio, aba, _ = preparar_repositorio()
+    monkeypatch.setattr(modulo_sheets, "uuid4", lambda: ID_1)
+    erro_escrita = Timeout("resposta perdida")
+    aba.append_row.side_effect = erro_escrita
+    aba.get_all_values.side_effect = [[CABECALHO.copy()], linhas_confirmacao]
+
+    with pytest.raises(CriacaoIndeterminadaError) as capturado:
+        repositorio.salvar(compromisso())
+
+    assert capturado.value.identificador == ID_1
+    assert capturado.value.erro_escrita is erro_escrita
+    assert isinstance(capturado.value.__cause__, DadosCompromissosInvalidosError)
+    assert "resposta perdida" not in str(capturado.value)
+    aba.append_row.assert_called_once()
+    assert aba.get_all_values.call_count == 2
+
+
 def test_timeout_com_uuid_duplicado_falha_sem_repetir(monkeypatch):
     original = compromisso()
     linhas = [CABECALHO.copy()]
