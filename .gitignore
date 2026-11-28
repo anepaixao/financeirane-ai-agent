@@ -26,3 +26,6 @@ __pycache__/
 .pytest_cache/
 .coverage
 htmlcov/
+
+# Estado local do teste manual de integração da Sprint 4
+/.financeirane-s4-integration-*
