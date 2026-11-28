@@ -152,7 +152,10 @@ class RepositorioCompromissosSheets:
         except Timeout as exc:
             try:
                 encontrados = self._ler()
-            except RepositorioSheetsLeituraError as erro_leitura:
+            except (
+                RepositorioSheetsLeituraError,
+                DadosCompromissosInvalidosError,
+            ) as erro_leitura:
                 raise CriacaoIndeterminadaError(
                     identificador, erro_escrita=exc
                 ) from erro_leitura
