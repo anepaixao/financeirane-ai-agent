@@ -123,6 +123,45 @@ def test_validar_resposta_gemini_retorna_consulta_valida():
     assert resultado == {"intencao": "consultar", "mes": "08", "ano": "2026"}
 
 
+def test_validar_resposta_gemini_aceita_filtros_opcionais_combinados():
+    resultado = ai_service.validar_resposta_gemini(
+        json_consulta_valida(tipo="receita", categoria="Outros", forma_pagamento="Pix")
+    )
+    assert resultado["tipo"] == "receita"
+    assert resultado["categoria"] == "Outros"
+    assert resultado["forma_pagamento"] == "Pix"
+
+
+@pytest.mark.parametrize(
+    "filtro",
+    [
+        {"tipo": "compromisso"},
+        {"categoria": "Inexistente"},
+        {"forma_pagamento": "Boleto"},
+        {"tipo": ["gasto"]},
+        {"categoria": ["Feira"]},
+    ],
+)
+def test_validar_resposta_gemini_rejeita_filtro_invalido(filtro):
+    with pytest.raises(InterpretacaoIAError, match="Filtros de consulta inválidos"):
+        ai_service.validar_resposta_gemini(json_consulta_valida(**filtro))
+
+
+@pytest.mark.parametrize(
+    "periodo",
+    [
+        {"mes": "13"},
+        {"mes": "8"},
+        {"ano": "202"},
+        {"mes": "０８"},
+        {"ano": "２０２６"},
+    ],
+)
+def test_validar_resposta_gemini_rejeita_periodo_invalido(periodo):
+    with pytest.raises(InterpretacaoIAError, match="Período de consulta inválido"):
+        ai_service.validar_resposta_gemini(json_consulta_valida(**periodo))
+
+
 @pytest.mark.parametrize("conteudo", ["{", "", None])
 def test_validar_resposta_gemini_rejeita_json_invalido_ou_vazio(conteudo):
     with pytest.raises(InterpretacaoIAError, match="JSON válido"):

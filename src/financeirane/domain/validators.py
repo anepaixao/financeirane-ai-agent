@@ -1,3 +1,4 @@
+import re
 from datetime import datetime
 
 from financeirane.config import (
@@ -12,6 +13,16 @@ from financeirane.domain.models import RegistroFinanceiro
 
 FORMATO_DATA = "%d/%m/%Y"
 MAX_DESCRICAO = 200
+
+
+def validar_periodo_consulta(mes, ano):
+    if (
+        not isinstance(mes, str)
+        or re.fullmatch(r"(?:0[1-9]|1[0-2])", mes, flags=re.ASCII) is None
+        or not isinstance(ano, str)
+        or re.fullmatch(r"[1-9][0-9]{3}", ano, flags=re.ASCII) is None
+    ):
+        raise EntradaInvalidaError("Período de consulta inválido.")
 
 
 def validar_data(data):
