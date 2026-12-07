@@ -484,6 +484,34 @@ def test_usuario_autorizado_com_consulta_chama_consultar_gastos_mes():
     bot.send_message.assert_any_call(CHAT_ID, "Resumo do mês", parse_mode="Markdown")
 
 
+def test_consulta_com_filtros_encaminha_parametros_sem_registrar():
+    bot, dependencias = preparar_handler()
+    dependencias["interpretar_mensagem"].return_value = {
+        "intencao": "consultar",
+        "mes": "08",
+        "ano": "2026",
+        "tipo": "receita",
+        "categoria": "Outros",
+        "forma_pagamento": "Pix",
+    }
+    dependencias["consultar_gastos_mes"].return_value = "Resumo de receitas"
+
+    bot.handler(criar_mensagem("receitas por Pix em agosto de 2026"))
+
+    dependencias["consultar_gastos_mes"].assert_called_once_with(
+        dependencias["planilha"],
+        "08",
+        "2026",
+        tipo="receita",
+        categoria="Outros",
+        forma_pagamento="Pix",
+    )
+    dependencias["registrar_movimentacao"].assert_not_called()
+    bot.send_message.assert_any_call(
+        CHAT_ID, "Resumo de receitas", parse_mode="Markdown"
+    )
+
+
 class DataFixa:
     @staticmethod
     def now(_timezone):

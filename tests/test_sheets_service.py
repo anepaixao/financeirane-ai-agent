@@ -1,4 +1,5 @@
 import os
+from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import Mock, call
 
@@ -373,12 +374,13 @@ def test_consultar_gastos_mes_retorna_resumo_com_soma_e_fallback_categoria():
 
     resposta = consultar_gastos_mes(planilha, "08", "2026")
 
-    assert "📊 *Resumo de Contas (08/2026)*" in resposta
+    assert "📊 *Resumo de gastos (08/2026)*" in resposta
     assert "• [Feira] Mercado: R$ 10.50" in resposta
     assert "• [Outros] Internet: R$ 20.00" in resposta
     assert "Salario" not in resposta
     assert "Outro mes" not in resposta
-    assert "💰 *Total a pagar neste mês: R$ 30.50*" in resposta
+    assert "💰 *Total de gastos registrados: R$ 30.50*" in resposta
+    assert "Filtros:" not in resposta
     planilha.get_all_values.assert_called_once()
 
 
@@ -394,7 +396,7 @@ def test_consultar_gastos_mes_sem_gastos_retorna_mensagem_de_vazio():
 
     resposta = consultar_gastos_mes(planilha, "08", "2026")
 
-    assert resposta == "🔍 Não encontrei nenhum gasto registado para o mês 08/2026."
+    assert resposta == "🔍 Não encontrei nenhum gasto registrado para o mês 08/2026."
 
 
 def test_consultar_gastos_mes_ignora_linhas_invalidas_sem_interromper():
@@ -412,6 +414,7 @@ def test_consultar_gastos_mes_ignora_linhas_invalidas_sem_interromper():
     assert "Valido: R$ 5.00" in resposta
     assert "Data invalida" not in resposta
     assert "Valor invalido" not in resposta
+    assert "o total pode estar incompleto" in resposta
 
 
 def test_consultar_gastos_mes_nao_altera_conteudo_da_planilha():
@@ -441,3 +444,288 @@ def test_consultar_gastos_mes_logs_nao_expoem_conteudo_da_planilha(caplog):
     assert "987654321" not in caplog.text
     assert str(linhas) not in caplog.text
     assert sheets_service.GOOGLE_CREDENTIALS_FILE not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("filtros", "esperados", "nao_esperados", "total_esperado", "filtros_esperados"),
+    [
+        (
+            {"tipo": "receita"},
+            ["Salario", "Freela"],
+            ["Mercado"],
+            "1234.57",
+            "tipo: receita",
+        ),
+        (
+            {"categoria": "Feira"},
+            ["Mercado"],
+            ["Salario", "Cafe"],
+            "0.10",
+            "categoria: Feira",
+        ),
+        (
+            {"forma_pagamento": "Pix"},
+            ["Mercado"],
+            ["Cafe", "Legado"],
+            "0.10",
+            "forma de pagamento: Pix",
+        ),
+        (
+            {"tipo": "gasto", "categoria": "Feira", "forma_pagamento": "Pix"},
+            ["Mercado"],
+            ["Cafe", "Legado", "Salario"],
+            "0.10",
+            "tipo: gasto; categoria: Feira; forma de pagamento: Pix",
+        ),
+    ],
+)
+def test_consultar_gastos_mes_filtra_movimentacoes(
+    filtros, esperados, nao_esperados, total_esperado, filtros_esperados
+):
+    linhas = [
+        [
+            "Data",
+            "Tipo",
+            "Valor",
+            "Descrição",
+            "Parcelas",
+            "Categoria",
+            "Forma de pagamento",
+            "Conta/Cartão",
+        ],
+        [
+            "05/08/2026",
+            "gasto",
+            "0,10",
+            "Mercado",
+            "1",
+            "Feira",
+            "Pix",
+            "Banco do Brasil",
+        ],
+        [
+            "06/08/2026",
+            "gasto",
+            "0,20",
+            "Cafe",
+            "1",
+            "Alimentação",
+            "Crédito",
+            "Nubank",
+        ],
+        ["07/08/2026", "gasto", "0,30", "Legado", "1", "Outros"],
+        [
+            "08/08/2026",
+            "receita",
+            "1.234,56",
+            "Salario",
+            "1",
+            "Outros",
+            "Pix",
+            "Banco do Brasil",
+        ],
+        [
+            "09/08/2026",
+            "receita",
+            "0,01",
+            "Freela",
+            "1",
+            "Outros",
+            "Dinheiro",
+            "Dinheiro",
+        ],
+    ]
+    planilha = SimpleNamespace(get_all_values=Mock(return_value=linhas))
+
+    resposta = consultar_gastos_mes(planilha, "08", "2026", **filtros)
+
+    for texto in esperados:
+        assert texto in resposta
+    for texto in nao_esperados:
+        assert texto not in resposta
+    if filtros.get("tipo") == "receita":
+        assert f"Total de receitas registradas: R$ {total_esperado}" in resposta
+    else:
+        assert f"Total de gastos registrados: R$ {total_esperado}" in resposta
+    assert filtros_esperados in resposta
+    assert "o total pode estar incompleto" not in resposta
+    planilha.get_all_values.assert_called_once()
+
+
+def test_consultar_gastos_mes_soma_decimal_exatamente_e_ignora_historico_invalido():
+    linhas = [
+        ["Data", "Tipo", "Valor", "Descrição"],
+        ["05/08/2026", "gasto", "0,10", "Um"],
+        ["05/08/2026", "gasto", "0,20", "Dois"],
+        ["05/08/2026", "gasto", "NaN", "Invalido"],
+        ["05/08/2026", "gasto", "0,01", "Tres"],
+    ]
+    planilha = SimpleNamespace(get_all_values=Mock(return_value=linhas))
+
+    resposta = consultar_gastos_mes(planilha, "08", "2026")
+
+    assert "Total de gastos registrados: R$ 0.31" in resposta
+    assert "Invalido" not in resposta
+    assert "[Outros] Um" in resposta
+    assert "o total pode estar incompleto" in resposta
+
+
+def test_consultar_gastos_mes_sem_resultado_para_filtro():
+    planilha = SimpleNamespace(get_all_values=Mock(return_value=[["Data", "Tipo"]]))
+    resposta = consultar_gastos_mes(planilha, "08", "2026", tipo="receita")
+    assert resposta == (
+        "🔍 Não encontrei nenhuma receita registrada para o mês 08/2026.\n"
+        "Filtros: tipo: receita"
+    )
+
+
+@pytest.mark.parametrize(
+    ("texto", "esperado"),
+    [
+        ("116,50", Decimal("116.50")),
+        ("116.50", Decimal("116.50")),
+        ("1.234,56", Decimal("1234.56")),
+        ("0,01", Decimal("0.01")),
+        ("R$ 1.234,56", Decimal("1234.56")),
+        ("R$116,50", Decimal("116.50")),
+    ],
+)
+def test_ler_valor_monetario_aceita_formatos_validos(texto, esperado):
+    assert sheets_service.ler_valor_monetario(texto) == esperado
+
+
+@pytest.mark.parametrize(
+    "texto",
+    [
+        "1.23,45",
+        "12.34,56",
+        "1,234.56",
+        "1.234",
+        "1,234",
+        "0,001",
+        "116.500",
+        "1e3",
+        "NaN",
+        "Infinity",
+        "-1,00",
+        "0,00",
+        "+1,00",
+        "R$",
+        "",
+        None,
+    ],
+)
+def test_ler_valor_monetario_rejeita_formatos_invalidos(texto):
+    with pytest.raises(ValueError):
+        sheets_service.ler_valor_monetario(texto)
+
+
+def test_consulta_monetaria_exata_com_milhares_centavos_e_sem_escrita():
+    planilha = SimpleNamespace(
+        get_all_values=Mock(
+            return_value=[
+                ["Data", "Tipo", "Valor", "Descrição"],
+                ["01/08/2026", "gasto", "R$ 1.234,56", "A"],
+                ["02/08/2026", "gasto", "116.50", "B"],
+                ["03/08/2026", "gasto", "0,01", "C"],
+            ]
+        ),
+        append_rows=Mock(),
+        update=Mock(),
+    )
+
+    resposta = consultar_gastos_mes(planilha, "08", "2026")
+
+    assert "Total de gastos registrados: R$ 1351.07" in resposta
+    planilha.append_rows.assert_not_called()
+    planilha.update.assert_not_called()
+
+
+def test_consulta_avisa_apenas_invalidos_que_passam_pelos_filtros():
+    planilha = SimpleNamespace(
+        get_all_values=Mock(
+            return_value=[
+                [
+                    "Data",
+                    "Tipo",
+                    "Valor",
+                    "Descrição",
+                    "Parcelas",
+                    "Categoria",
+                    "Forma",
+                ],
+                ["01/08/2026", "gasto", "1e3", "Ignorado", "1", "Outros", "Pix"],
+                ["02/08/2026", "receita", "0,001", "Outro tipo", "1", "Feira", "Pix"],
+                [
+                    "03/08/2026",
+                    "gasto",
+                    "1,234",
+                    "Outra categoria",
+                    "1",
+                    "Feira",
+                    "Pix",
+                ],
+                ["04/08/2026", "gasto", "0,01", "Sem forma", "1", "Outros"],
+            ]
+        ),
+        append_rows=Mock(),
+    )
+
+    resposta = consultar_gastos_mes(
+        planilha, "08", "2026", categoria="Outros", forma_pagamento="Pix"
+    )
+
+    assert "o total pode estar incompleto" in resposta
+    assert "Filtros: categoria: Outros; forma de pagamento: Pix" in resposta
+    assert "Ignorado" not in resposta
+    planilha.append_rows.assert_not_called()
+
+
+def test_consulta_nao_avisa_sobre_invalidos_excluidos_pelo_filtro():
+    planilha = SimpleNamespace(
+        get_all_values=Mock(
+            return_value=[
+                [
+                    "Data",
+                    "Tipo",
+                    "Valor",
+                    "Descrição",
+                    "Parcelas",
+                    "Categoria",
+                    "Forma",
+                ],
+                ["01/08/2026", "gasto", "1e3", "Outro filtro", "1", "Outros", "Pix"],
+                ["02/08/2026", "gasto", "0,01", "Sem forma", "1", "Feira"],
+            ]
+        ),
+        append_rows=Mock(),
+    )
+
+    resposta = consultar_gastos_mes(
+        planilha, "08", "2026", categoria="Feira", forma_pagamento="Pix"
+    )
+
+    assert "o total pode estar incompleto" not in resposta
+    assert "Filtros: categoria: Feira; forma de pagamento: Pix" in resposta
+    planilha.append_rows.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"mes_alvo": "13"},
+        {"mes_alvo": "０８"},
+        {"ano_alvo": "20x6"},
+        {"ano_alvo": "２０２６"},
+        {"tipo": "pendente"},
+        {"categoria": "Inexistente"},
+        {"forma_pagamento": "Boleto"},
+        {"tipo": ["gasto"]},
+    ],
+)
+def test_consultar_gastos_mes_rejeita_filtros_e_periodos_invalidos(kwargs):
+    parametros = {"mes_alvo": "08", "ano_alvo": "2026", **kwargs}
+    planilha = SimpleNamespace(get_all_values=Mock())
+    with pytest.raises(sheets_service.EntradaInvalidaError):
+        consultar_gastos_mes(planilha, **parametros)
+    planilha.get_all_values.assert_not_called()

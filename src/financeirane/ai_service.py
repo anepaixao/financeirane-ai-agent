@@ -16,13 +16,14 @@ from financeirane.config import (
     GEMINI_API_KEY,
 )
 from financeirane.domain.exceptions import (
+    EntradaInvalidaError,
     IAErroInesperado,
     IAIndisponivelError,
     IAQuotaExcedidaError,
     InterpretacaoIAError,
 )
 from financeirane.domain.models import RegistroFinanceiro
-from financeirane.domain.validators import validar_registro
+from financeirane.domain.validators import validar_periodo_consulta, validar_registro
 from financeirane.logging_config import duracao_ms, iniciar_medicao
 
 client = genai.Client(api_key=GEMINI_API_KEY)
@@ -40,6 +41,7 @@ CHAVES_REGISTRO = {
     "conta_cartao",
 }
 CHAVES_CONSULTA = {"intencao", "mes", "ano"}
+FILTROS_CONSULTA = {"tipo", "categoria", "forma_pagamento"}
 PARCELA_EXISTENTE = re.compile(
     r"\b(?:\d+\s*[ao]?|segunda)\s+(?:e\s+ultima\s+)?parcela\b"
     r"|\bultima\s+parcela\b"
@@ -96,6 +98,9 @@ Se for para CONSULTAR ou perguntar quanto tem para pagar/gasto:
   "mes": "MM",
   "ano": "AAAA"
 }}
+Para consultas, inclua opcionalmente "tipo" ("gasto" ou "receita"), "categoria" e
+"forma_pagamento" quando solicitados. Use somente categorias e formas permitidas acima.
+Sem filtro de tipo, a consulta continua sendo de gastos. Não inclua filtros não solicitados.
 """
 
 
@@ -154,12 +159,39 @@ def validar_resposta_gemini(conteudo):
 
     if intencao == "consultar":
         chaves_recebidas = set(dados.keys())
-        if chaves_recebidas != CHAVES_CONSULTA:
+        if not CHAVES_CONSULTA <= chaves_recebidas or chaves_recebidas - (
+            CHAVES_CONSULTA | FILTROS_CONSULTA
+        ):
             raise InterpretacaoIAError(
                 "Resposta de consulta fora do padrão. "
-                f"Chaves esperadas: {sorted(CHAVES_CONSULTA)}. "
+                f"Chaves obrigatórias: {sorted(CHAVES_CONSULTA)}. "
                 f"Chaves recebidas: {sorted(chaves_recebidas)}."
             )
+
+        if (
+            not isinstance(dados.get("tipo", "gasto"), str)
+            or dados.get("tipo", "gasto") not in {"gasto", "receita"}
+            or (
+                "categoria" in dados
+                and (
+                    not isinstance(dados["categoria"], str)
+                    or dados["categoria"] not in CATEGORIAS_PERMITIDAS
+                )
+            )
+            or (
+                "forma_pagamento" in dados
+                and (
+                    not isinstance(dados["forma_pagamento"], str)
+                    or dados["forma_pagamento"] not in FORMAS_PAGAMENTO_PERMITIDAS
+                )
+            )
+        ):
+            raise InterpretacaoIAError("Filtros de consulta inválidos.")
+
+        try:
+            validar_periodo_consulta(dados["mes"], dados["ano"])
+        except EntradaInvalidaError as exc:
+            raise InterpretacaoIAError("Período de consulta inválido.") from exc
 
         return dados
 

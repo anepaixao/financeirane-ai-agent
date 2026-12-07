@@ -231,7 +231,14 @@ def registrar_handlers(bot, planilha):
 
             if intencao == "consultar":
                 mes_consulta, ano_consulta = resolver_periodo_consulta(texto, dados)
-                resposta = consultar_gastos_mes(planilha, mes_consulta, ano_consulta)
+                filtros = {
+                    chave: dados[chave]
+                    for chave in ("tipo", "categoria", "forma_pagamento")
+                    if chave in dados
+                }
+                resposta = consultar_gastos_mes(
+                    planilha, mes_consulta, ano_consulta, **filtros
+                )
                 bot.send_message(chat_id, resposta, parse_mode="Markdown")
                 logger.info(
                     "Fluxo de consulta concluído com sucesso. operacao=consultar_movimentacoes duracao_ms=%s",

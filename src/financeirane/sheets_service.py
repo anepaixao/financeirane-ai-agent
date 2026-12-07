@@ -1,5 +1,6 @@
 import calendar
 import logging
+import re
 import time
 from datetime import datetime
 from decimal import ROUND_HALF_UP, Decimal
@@ -10,12 +11,15 @@ from gspread.exceptions import APIError
 from financeirane.config import (
     APP_ENV,
     CATEGORIAS_PERMITIDAS,
+    FORMAS_PAGAMENTO_PERMITIDAS,
     GOOGLE_CREDENTIALS_FILE,
     MAX_PARCELAS,
     SPREADSHEET_ID,
     SPREADSHEET_NAME,
     TIPOS_PERMITIDOS,
 )
+from financeirane.domain.exceptions import EntradaInvalidaError
+from financeirane.domain.validators import validar_periodo_consulta
 from financeirane.logging_config import duracao_ms, iniciar_medicao
 
 MAX_TENTATIVAS_ESCRITA = 3
@@ -23,6 +27,10 @@ TEMPO_ESPERA_INICIAL = 2
 STATUS_TRANSIENTES = {408, 429, 500, 502, 503, 504}
 logger = logging.getLogger("sheets_service")
 CENTAVOS_POR_REAL = Decimal("100")
+VALOR_BRASILEIRO = re.compile(
+    r"(?:[0-9]+(?:,[0-9]{1,2})?|[1-9][0-9]{0,2}(?:\.[0-9]{3})+,[0-9]{1,2})"
+)
+VALOR_PONTO_DECIMAL = re.compile(r"[0-9]+\.[0-9]{1,2}")
 
 
 class PlanilhaEscritaError(Exception):
@@ -73,6 +81,24 @@ def valor_em_centavos(valor):
 def formatar_centavos(valor_centavos):
     reais, centavos = divmod(valor_centavos, 100)
     return f"{reais},{centavos:02d}"
+
+
+def ler_valor_monetario(valor):
+    if not isinstance(valor, str):
+        raise ValueError("Formato monetário inválido.")
+    texto = valor.strip()
+    if texto.startswith("R$"):
+        texto = texto[2:].strip()
+    if VALOR_BRASILEIRO.fullmatch(texto):
+        normalizado = texto.replace(".", "").replace(",", ".")
+    elif VALOR_PONTO_DECIMAL.fullmatch(texto):
+        normalizado = texto
+    else:
+        raise ValueError("Formato monetário inválido.")
+    quantia = Decimal(normalizado)
+    if not quantia.is_finite() or quantia <= 0:
+        raise ValueError("Valor monetário inválido.")
+    return quantia
 
 
 def normalizar_categoria(categoria):
@@ -214,7 +240,41 @@ def registrar_movimentacao(planilha, dados):
     return f"✅ Registado!\nAdicionado: {descricao_original} ({categoria}) - R$ {valor_total:.2f}."
 
 
-def consultar_gastos_mes(planilha, mes_alvo, ano_alvo):
+def consultar_gastos_mes(
+    planilha, mes_alvo, ano_alvo, *, tipo=None, categoria=None, forma_pagamento=None
+):
+    validar_periodo_consulta(mes_alvo, ano_alvo)
+    if (
+        (
+            tipo is not None
+            and (not isinstance(tipo, str) or tipo not in TIPOS_PERMITIDOS)
+        )
+        or (
+            categoria is not None
+            and (
+                not isinstance(categoria, str) or categoria not in CATEGORIAS_PERMITIDAS
+            )
+        )
+        or (
+            forma_pagamento is not None
+            and (
+                not isinstance(forma_pagamento, str)
+                or forma_pagamento not in FORMAS_PAGAMENTO_PERMITIDAS
+            )
+        )
+    ):
+        raise EntradaInvalidaError("Filtros de consulta inválidos.")
+
+    tipo_efetivo = tipo if tipo is not None else "gasto"
+    filtros = []
+    if tipo is not None:
+        filtros.append(f"tipo: {tipo}")
+    if categoria is not None:
+        filtros.append(f"categoria: {categoria}")
+    if forma_pagamento is not None:
+        filtros.append(f"forma de pagamento: {forma_pagamento}")
+    linha_filtros = f"Filtros: {'; '.join(filtros)}" if filtros else ""
+
     inicio = iniciar_medicao()
     logger.info(
         "Buscando gastos para período. operacao=consultar_gastos_mes mes=%s ano=%s",
@@ -229,39 +289,74 @@ def consultar_gastos_mes(planilha, mes_alvo, ano_alvo):
         duracao_ms(inicio),
     )
 
-    total_gastos = 0.0
-    detalhes_gastos = []
+    total = Decimal("0")
+    detalhes = []
+    total_incompleto = False
 
     for linha in todas_as_linhas:
-        if len(linha) < 4:
+        if len(linha) < 2:
             continue
-
-        data_linha = linha[0]
-        tipo_linha = linha[1]
-        valor_linha = linha[2]
-        desc_linha = linha[3]
-        cat_linha = linha[5] if len(linha) >= 6 else "Outros"
-
         try:
-            data_dt = datetime.strptime(data_linha, "%d/%m/%Y")
-            if f"{data_dt.month:02d}" == mes_alvo and f"{data_dt.year}" == ano_alvo:
-                if tipo_linha == "gasto":
-                    valor_num = float(valor_linha.replace(",", "."))
-                    total_gastos += valor_num
-                    detalhes_gastos.append(
-                        f"• [{cat_linha}] {desc_linha}: R$ {valor_num:.2f}"
-                    )
-        except Exception as exc:
+            data_dt = datetime.strptime(linha[0], "%d/%m/%Y")
+        except (TypeError, ValueError) as exc:
             logger.debug(
                 "Linha ignorada durante consulta. operacao=consultar_gastos_mes erro=%s",
                 exc.__class__.__name__,
             )
             continue
 
-    if total_gastos > 0:
-        resposta = f"📊 *Resumo de Contas ({mes_alvo}/{ano_alvo})*\n\n"
-        resposta += "\n".join(detalhes_gastos)
-        resposta += f"\n\n💰 *Total a pagar neste mês: R$ {total_gastos:.2f}*"
-        return resposta
+        if (
+            f"{data_dt.month:02d}" != mes_alvo
+            or f"{data_dt.year}" != ano_alvo
+            or linha[1] != tipo_efetivo
+        ):
+            continue
+        categoria_linha = linha[5] if len(linha) >= 6 and linha[5] else "Outros"
+        if categoria is not None and categoria_linha != categoria:
+            continue
+        if forma_pagamento is not None and (
+            len(linha) < 7 or linha[6] != forma_pagamento
+        ):
+            continue
+        try:
+            if len(linha) < 4 or not linha[3].strip():
+                raise ValueError("Linha incompleta.")
+            valor_num = ler_valor_monetario(linha[2])
+        except (TypeError, ValueError) as exc:
+            total_incompleto = True
+            logger.debug(
+                "Linha correspondente inválida. operacao=consultar_gastos_mes erro=%s",
+                exc.__class__.__name__,
+            )
+            continue
+        total += valor_num
+        detalhes.append(f"• [{categoria_linha}] {linha[3]}: R$ {valor_num:.2f}")
 
-    return f"🔍 Não encontrei nenhum gasto registado para o mês {mes_alvo}/{ano_alvo}."
+    aviso = (
+        "⚠️ Alguns registros correspondentes têm dados inválidos; o total pode estar incompleto."
+        if total_incompleto
+        else ""
+    )
+    if total > 0:
+        titulo = (
+            "Receitas registradas" if tipo_efetivo == "receita" else "Resumo de gastos"
+        )
+        total_rotulo = (
+            "Total de receitas registradas"
+            if tipo_efetivo == "receita"
+            else "Total de gastos registrados"
+        )
+        partes = [f"📊 *{titulo} ({mes_alvo}/{ano_alvo})*"]
+        if linha_filtros:
+            partes.append(linha_filtros)
+        partes.append("\n".join(detalhes))
+        partes.append(f"💰 *{total_rotulo}: R$ {total:.2f}*")
+        if aviso:
+            partes.append(aviso)
+        return "\n\n".join(partes)
+
+    if tipo_efetivo == "receita":
+        resposta = f"🔍 Não encontrei nenhuma receita registrada para o mês {mes_alvo}/{ano_alvo}."
+    else:
+        resposta = f"🔍 Não encontrei nenhum gasto registrado para o mês {mes_alvo}/{ano_alvo}."
+    return "\n".join(parte for parte in (resposta, linha_filtros, aviso) if parte)
