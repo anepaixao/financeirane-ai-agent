@@ -37,7 +37,9 @@ financeirane.interfaces.telegram_bot
         ↓
 financeirane.ai_service
         ↓
-dict com intenção consultar, mês e ano
+dict com intenção consultar, mês/ano ou especificação de período e filtros opcionais
+        ↓
+financeirane.domain.periodos_consulta (validação e limites inclusivos)
         ↓
 financeirane.sheets_service
         ↓
@@ -47,6 +49,10 @@ resposta formatada para Telegram
 ```
 
 Os fluxos acima usam somente a aba de movimentações realizadas. Os repositórios de `Compromissos` e `Receitas Previstas` existem no pacote, mas ainda não são chamados pela interface Telegram.
+
+O contrato mensal (`mes`, `ano`) permanece válido. A extensão usa `periodo` para mês atual/anterior, ano atual/específico, intervalo `DD/MM/AAAA` ou últimos N dias. A IA identifica a intenção temporal, mas o Python valida datas e resolve limites inclusivos; períodos relativos recebem referência em `America/Bahia` (últimos N dias inclui hoje). Datas sem ano em intervalos e estruturas ambíguas são rejeitadas. O serviço consulta somente `Movimentações`, somando com `Decimal` e filtrando por tipo, categoria, forma de pagamento e conta/cartão. A oitava coluna ausente em linhas históricas não impede consultas gerais, mas exclui essas linhas do filtro por conta/cartão.
+
+A interface detecta referências temporais conflitantes e pede um único período, sem executar consulta. A detecção é deliberadamente limitada a expressões relativas suportadas, intervalos numéricos, meses nomeados e construções de comparação comuns; não substitui um parser completo. Um intervalo explícito identificado no texto tem precedência, seguido por um período relativo inequívoco, e só então pela especificação da IA. Para respostas acima de 4096 unidades UTF-16, o serviço reduz apenas os detalhes exibidos; total, período, filtros, contagem de movimentações válidas e avisos permanecem. Estas mudanças da Sprint 5 estão em desenvolvimento e ainda não foram implantadas em produção.
 
 ## Pontos De Entrada
 
@@ -219,7 +225,7 @@ As leituras validam cabeçalhos, formatos, dados do domínio e UUIDs duplicados.
 
 Na criação, `append_row` é chamado uma vez com `value_input_option="RAW"`. Após um timeout, o adaptador relê a aba e procura o UUID original: retorna o registro apenas se os dados corresponderem; se não puder confirmar, lança uma exceção de criação indeterminada que mantém o UUID e o timeout para reconciliação. Não repete automaticamente a escrita. Dados divergentes ou UUID duplicado continuam sendo erros explícitos.
 
-Google Sheets não oferece transações ou atualização condicional atômica por UUID. Entre a conferência da célula e `update`, edições concorrentes podem causar inconsistência; a premissa atual é uma única instância realizando escritas automáticas. Os adaptadores foram testados com chamadas externas mockadas, mas a validação controlada contra uma planilha de desenvolvimento ainda está pendente. Eles não foram ligados ao Telegram, Gemini ou à aba de movimentações realizadas.
+Google Sheets não oferece transações ou atualização condicional atômica por UUID. Entre a conferência da célula e `update`, edições concorrentes podem causar inconsistência; a premissa atual é uma única instância realizando escritas automáticas. Os adaptadores foram testados com mocks e validados de forma controlada na planilha de desenvolvimento na Sprint 4 (PR #30). Eles não foram ligados ao Telegram, Gemini ou à aba de movimentações realizadas.
 
 ## Dependências Externas
 

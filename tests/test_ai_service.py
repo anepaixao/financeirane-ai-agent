@@ -78,6 +78,7 @@ def test_montar_system_prompt_inclui_data_categorias_e_estruturas(monkeypatch):
     assert "['Feira', 'Outros']" in prompt
     assert '"intencao": "registrar"' in prompt
     assert '"intencao": "consultar"' in prompt
+    assert "faturas pendentes" in prompt
     assert "Não retorne Markdown" in prompt
     assert "forma_pagamento" in prompt
     assert "Crédito" in prompt
@@ -132,6 +133,43 @@ def test_validar_resposta_gemini_aceita_filtros_opcionais_combinados():
     assert resultado["forma_pagamento"] == "Pix"
 
 
+def test_validar_resposta_gemini_aceita_conta_cartao_em_consulta():
+    resultado = ai_service.validar_resposta_gemini(
+        json_consulta_valida(conta_cartao="Nubank")
+    )
+    assert resultado["conta_cartao"] == "Nubank"
+
+
+@pytest.mark.parametrize(
+    "periodo",
+    [
+        {"tipo": "mes_atual"},
+        {"tipo": "mes_anterior"},
+        {"tipo": "ano_atual"},
+        {"tipo": "ano", "ano": "2026"},
+        {"tipo": "intervalo", "inicio": "28/02/2024", "fim": "01/03/2024"},
+        {"tipo": "ultimos_dias", "dias": 30},
+    ],
+)
+def test_validar_resposta_gemini_aceita_novo_contrato_de_periodo(periodo):
+    dados = {"intencao": "consultar", "periodo": periodo, "conta_cartao": "Nubank"}
+    assert ai_service.validar_resposta_gemini(json.dumps(dados)) == dados
+
+
+@pytest.mark.parametrize(
+    "periodo",
+    [
+        {"tipo": "intervalo", "inicio": "31/02/2026", "fim": "01/03/2026"},
+        {"tipo": "ultimos_dias", "dias": 0},
+    ],
+)
+def test_validar_resposta_gemini_rejeita_novo_periodo_invalido(periodo):
+    with pytest.raises(InterpretacaoIAError, match="Período de consulta inválido"):
+        ai_service.validar_resposta_gemini(
+            json.dumps({"intencao": "consultar", "periodo": periodo})
+        )
+
+
 @pytest.mark.parametrize(
     "filtro",
     [
@@ -140,6 +178,7 @@ def test_validar_resposta_gemini_aceita_filtros_opcionais_combinados():
         {"forma_pagamento": "Boleto"},
         {"tipo": ["gasto"]},
         {"categoria": ["Feira"]},
+        {"conta_cartao": "Banco desconhecido"},
     ],
 )
 def test_validar_resposta_gemini_rejeita_filtro_invalido(filtro):

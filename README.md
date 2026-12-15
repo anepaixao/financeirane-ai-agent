@@ -15,7 +15,7 @@ As mensagens, valores, IDs e credenciais apresentados nesta documentação são 
 | Versão do MVP | v1.0.0 |
 | Evolução atual | V2.1: núcleo de compromissos e receitas previstas implementado; uso pelo bot ainda não integrado |
 | Foco | Uso pessoal e portfólio |
-| Próxima etapa | Validação controlada da persistência em ambiente de desenvolvimento |
+| Próxima etapa | Sprint 5: consultas financeiras em desenvolvimento, ainda não implantadas em produção |
 | Repositório | `financeirane-ai-agent` |
 
 ## 🎯 Objetivo
@@ -359,7 +359,7 @@ Os adaptadores de repositório usam abas próprias, que precisam ser criadas **m
 
 Nessas duas abas, `ID` é um UUID textual, por exemplo `00000000-0000-4000-8000-000000000001`. Valores são gravados com duas casas e vírgula decimal (`1.234,56`); datas usam `DD/MM/AAAA`. `Compromissos` aceita os tipos `conta`, `assinatura`, `parcela` e `outro`, e os estados `pendente` e `pago`. `Receitas Previstas` aceita apenas o estado `prevista`. O cabeçalho e os registros lidos são validados; UUID duplicado ou dados inválidos impedem a operação.
 
-Os adaptadores oferecem criar, buscar, listar e atualizar por UUID, mas **não estão integrados aos comandos do Telegram**. Não é possível cadastrar ou consultar compromissos e receitas previstas pelo bot nesta etapa; tampouco há confirmação de recebimento, vínculo com receitas realizadas ou recorrência. A validação em uma planilha de desenvolvimento com a API real permanece pendente.
+Os adaptadores oferecem criar, buscar, listar e atualizar por UUID, mas **não estão integrados aos comandos do Telegram**. Não é possível cadastrar ou consultar compromissos e receitas previstas pelo bot nesta etapa; tampouco há confirmação de recebimento, vínculo com receitas realizadas ou recorrência. A persistência foi validada de forma controlada na planilha de desenvolvimento na Sprint 4 (PR #30), sem integrar essas funções ao bot.
 
 Em criações com timeout, o adaptador tenta confirmar o UUID gravado sem repetir automaticamente a escrita. Quando não consegue confirmar, a exceção de criação indeterminada preserva esse UUID para reconciliação antes de qualquer nova tentativa. O Google Sheets não oferece atualização condicional por UUID nem transação entre abas: mesmo verificando o ID antes da atualização, edições concorrentes podem causar inconsistências. A implementação pressupõe uma única instância realizando escritas automáticas.
 
@@ -543,16 +543,26 @@ Política de logs:
 - preservar stack trace em erros inesperados com `logger.exception`;
 - não registrar mensagens completas do usuário, descrições financeiras, valores financeiros, tokens, chaves, credenciais, resposta bruta do Gemini ou conteúdo completo da planilha.
 
+## Consultas de movimentações
+
+O bot consulta gastos registrados por padrão; é possível filtrar por `gasto` ou `receita`, categoria, forma de pagamento e conta/cartão, inclusive combinando filtros. O filtro de conta/cartão usa a oitava coluna de `Movimentações` e não representa saldo bancário. Linhas históricas sem conta/cartão continuam nas consultas gerais, mas não entram em consultas filtradas por conta/cartão.
+
+Consultas mensais com `mes` e `ano` continuam compatíveis. Também são aceitos mês atual ou anterior, ano específico ou atual, intervalos explícitos `DD/MM/AAAA` e últimos N dias (de 1 a 3660). Os limites são inclusivos; “últimos N dias” inclui hoje. Os períodos relativos usam a data de `America/Bahia`, nunca o timezone implícito do servidor. Datas ambíguas, inexistentes, intervalos invertidos e N inválido são rejeitados, sem trocar silenciosamente por outro período.
+
+Os valores são somados em Python com `Decimal`. Uma linha potencialmente correspondente com valor ou descrição inválidos é ignorada e gera aviso de total possivelmente incompleto. A consulta não grava na planilha. Receitas previstas e compromissos pendentes não participam desses totais.
+
+Mensagens com períodos conflitantes ou múltiplos períodos não suportados pedem que a pessoa informe **um único período**; não há comparação entre períodos. A detecção cobre as expressões relativas suportadas, intervalos numéricos explícitos, meses nomeados e construções de comparação comuns, mas não é um parser completo de linguagem natural. Um intervalo explícito válido não é substituído por uma referência relativa incidental, e uma referência relativa inequívoca prevalece sobre um intervalo divergente da IA. Se o resumo exceder o limite conservador de 4096 unidades UTF-16 do Telegram, a listagem de detalhes é reduzida, mas o total continua considerando todas as movimentações válidas; período, filtros, contagem e avisos permanecem na resposta. Estas melhorias da Sprint 5 ainda estão em desenvolvimento e **não foram implantadas em produção**.
+
 ## ⚠️ Limitações atuais
 
 - O Google Sheets não oferece transações reais nem rollback.
-- Compromissos e receitas previstas ainda não estão disponíveis no Telegram; seus adaptadores Sheets não foram validados contra uma planilha real de desenvolvimento.
+- Compromissos e receitas previstas ainda não estão disponíveis no Telegram, embora os adaptadores Sheets tenham sido validados na planilha de desenvolvimento.
 - A interpretação depende da resposta do Gemini e das regras do prompt.
 - A aplicação está configurada para uso pessoal e uma planilha.
-- As consultas atuais focam em gastos por período.
+- As consultas cobrem apenas movimentações registradas, não saldos, faturas ou compromissos pendentes.
 - Ainda não há dashboard implementado.
 - Ainda não há suporte multiusuário completo.
-- Ainda não há integração contínua configurada no repositório.
+- A integração contínua com GitHub Actions está configurada e executa as verificações de qualidade e testes.
 
 ## 🗺️ Roadmap
 
