@@ -1,4 +1,5 @@
 import os
+from datetime import date, datetime
 from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import Mock, call
@@ -729,3 +730,339 @@ def test_consultar_gastos_mes_rejeita_filtros_e_periodos_invalidos(kwargs):
     with pytest.raises(sheets_service.EntradaInvalidaError):
         consultar_gastos_mes(planilha, **parametros)
     planilha.get_all_values.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("filtros", "total", "presentes", "ausentes"),
+    [
+        (
+            {"conta_cartao": "Nubank"},
+            "10.01",
+            ["Nubank", "Compra"],
+            ["Legado", "Salario"],
+        ),
+        (
+            {"tipo": "receita", "conta_cartao": "Banco do Brasil"},
+            "100.00",
+            ["Salario"],
+            ["Compra", "Legado"],
+        ),
+        (
+            {
+                "tipo": "gasto",
+                "categoria": "Feira",
+                "forma_pagamento": "Crédito",
+                "conta_cartao": "Nubank",
+            },
+            "10.01",
+            [
+                "Compra",
+                "tipo: gasto; categoria: Feira; forma de pagamento: Crédito; conta/cartão: Nubank",
+            ],
+            ["Legado", "Salario"],
+        ),
+    ],
+)
+def test_consulta_filtra_conta_cartao_sem_incluir_historico_incompleto(
+    filtros, total, presentes, ausentes
+):
+    planilha = SimpleNamespace(
+        get_all_values=Mock(
+            return_value=[
+                [
+                    "Data",
+                    "Tipo",
+                    "Valor",
+                    "Descrição",
+                    "Parcelas",
+                    "Categoria",
+                    "Forma",
+                    "Conta/Cartão",
+                ],
+                [
+                    "01/08/2026",
+                    "gasto",
+                    "10,01",
+                    "Compra",
+                    "1",
+                    "Feira",
+                    "Crédito",
+                    "Nubank",
+                ],
+                ["02/08/2026", "gasto", "20,00", "Legado", "1", "Feira", "Crédito"],
+                [
+                    "03/08/2026",
+                    "receita",
+                    "100,00",
+                    "Salario",
+                    "1",
+                    "Outros",
+                    "Pix",
+                    "Banco do Brasil",
+                ],
+            ]
+        ),
+        append_rows=Mock(),
+    )
+
+    resposta = consultar_gastos_mes(planilha, "08", "2026", **filtros)
+
+    assert f"R$ {total}" in resposta
+    for texto in presentes:
+        assert texto in resposta
+    for texto in ausentes:
+        assert texto not in resposta
+    assert "o total pode estar incompleto" not in resposta
+    planilha.append_rows.assert_not_called()
+
+
+def test_consulta_geral_preserva_registro_historico_sem_conta():
+    planilha = SimpleNamespace(
+        get_all_values=Mock(
+            return_value=[
+                ["Data", "Tipo", "Valor", "Descrição"],
+                ["02/08/2026", "gasto", "20,00", "Legado"],
+            ]
+        )
+    )
+    assert "Legado: R$ 20.00" in consultar_gastos_mes(planilha, "08", "2026")
+
+
+@pytest.mark.parametrize(
+    ("inicio", "fim", "total", "incluidos", "excluidos"),
+    [
+        (
+            date(2026, 12, 31),
+            date(2027, 1, 1),
+            "0.30",
+            ["Fim", "Inicio"],
+            ["Antes", "Depois", "Bissexto"],
+        ),
+        (date(2028, 2, 28), date(2028, 3, 1), "1.00", ["Bissexto"], ["Fim", "Inicio"]),
+    ],
+)
+def test_consulta_intervalo_inclusivo_atravessa_ano_e_bissexto(
+    inicio, fim, total, incluidos, excluidos
+):
+    planilha = SimpleNamespace(
+        get_all_values=Mock(
+            return_value=[
+                ["Data", "Tipo", "Valor", "Descrição"],
+                ["30/12/2026", "gasto", "0,01", "Antes"],
+                ["31/12/2026", "gasto", "0,10", "Fim"],
+                ["01/01/2027", "gasto", "0,20", "Inicio"],
+                ["02/01/2027", "gasto", "0,01", "Depois"],
+                ["29/02/2028", "gasto", "1,00", "Bissexto"],
+            ]
+        ),
+        append_rows=Mock(),
+    )
+
+    resposta = consultar_gastos_mes(planilha, None, None, inicio=inicio, fim=fim)
+
+    assert f"Total de gastos registrados: R$ {total}" in resposta
+    assert f"{inicio:%d/%m/%Y} a {fim:%d/%m/%Y}" in resposta
+    for texto in incluidos:
+        assert texto in resposta
+    for texto in excluidos:
+        assert texto not in resposta
+    planilha.append_rows.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"inicio": date(2026, 2, 2), "fim": date(2026, 2, 1)},
+        {"inicio": datetime(2026, 2, 1), "fim": date(2026, 2, 2)},
+        {"inicio": date(2026, 2, 1)},
+        {"inicio": date(2026, 2, 1), "fim": date(2026, 2, 2), "mes_alvo": "02"},
+        {"conta_cartao": "Banco desconhecido"},
+        {"conta_cartao": ["Nubank"]},
+    ],
+)
+def test_consulta_rejeita_intervalo_ou_conta_invalida_antes_de_ler(kwargs):
+    planilha = SimpleNamespace(get_all_values=Mock())
+    parametros = {"mes_alvo": None, "ano_alvo": None, **kwargs}
+    if "conta_cartao" in kwargs:
+        parametros.update(mes_alvo="08", ano_alvo="2026")
+    with pytest.raises(sheets_service.EntradaInvalidaError):
+        consultar_gastos_mes(planilha, **parametros)
+    planilha.get_all_values.assert_not_called()
+
+
+def test_consulta_sem_resultados_indica_intervalo_e_filtro_de_conta():
+    planilha = SimpleNamespace(get_all_values=Mock(return_value=[["Data", "Tipo"]]))
+    resposta = consultar_gastos_mes(
+        planilha,
+        None,
+        None,
+        inicio=date(2026, 1, 1),
+        fim=date(2026, 1, 31),
+        conta_cartao="Nubank",
+    )
+    assert "01/01/2026 a 31/01/2026" in resposta
+    assert "conta/cartão: Nubank" in resposta
+
+
+def test_consulta_curta_preserva_detalhes_e_formato():
+    planilha = SimpleNamespace(
+        get_all_values=Mock(
+            return_value=[
+                ["Data", "Tipo", "Valor", "Descrição"],
+                ["01/08/2026", "gasto", "10,00", "Mercado"],
+            ]
+        )
+    )
+
+    resposta = consultar_gastos_mes(planilha, "08", "2026")
+
+    assert resposta == (
+        "📊 *Resumo de gastos (08/2026)*\n\n"
+        "• [Outros] Mercado: R$ 10.00\n\n"
+        "💰 *Total de gastos registrados: R$ 10.00*"
+    )
+    assert "listagem reduzida" not in resposta
+
+
+def test_consulta_extensa_reduz_detalhes_sem_reduzir_total_ou_avisos():
+    linhas = [
+        [
+            "Data",
+            "Tipo",
+            "Valor",
+            "Descrição",
+            "Parcelas",
+            "Categoria",
+            "Forma",
+            "Conta",
+        ]
+    ]
+    linhas.extend(
+        [
+            "01/08/2026",
+            "gasto",
+            "0,01",
+            f"Movimentação {indice} 😀" * 4,
+            "1",
+            "Feira",
+            "Pix",
+            "Nubank",
+        ]
+        for indice in range(300)
+    )
+    linhas.append(
+        [
+            "01/08/2026",
+            "gasto",
+            "inválido",
+            "Linha inválida",
+            "1",
+            "Feira",
+            "Pix",
+            "Nubank",
+        ]
+    )
+    planilha = SimpleNamespace(
+        get_all_values=Mock(return_value=linhas), append_rows=Mock()
+    )
+
+    resposta = consultar_gastos_mes(
+        planilha,
+        None,
+        None,
+        inicio=date(2026, 8, 1),
+        fim=date(2026, 8, 31),
+        categoria="Feira",
+        forma_pagamento="Pix",
+        conta_cartao="Nubank",
+    )
+
+    assert sheets_service.tamanho_telegram(resposta) <= 4096
+    assert (
+        "Exibindo " in resposta
+        and " de 300 movimentações válidas; listagem reduzida." in resposta
+    )
+    assert "Total de gastos registrados: R$ 3.00" in resposta
+    assert "o total pode estar incompleto" in resposta
+    assert "01/08/2026 a 31/08/2026" in resposta
+    assert "conta/cartão: Nubank" in resposta
+    planilha.append_rows.assert_not_called()
+
+
+def test_consulta_com_descricao_muito_longa_e_unicode_mantem_resumo():
+    descricao = "😀" * 5000
+    planilha = SimpleNamespace(
+        get_all_values=Mock(
+            return_value=[
+                ["Data", "Tipo", "Valor", "Descrição"],
+                ["01/08/2026", "gasto", "116,50", descricao],
+            ]
+        )
+    )
+
+    resposta = consultar_gastos_mes(planilha, "08", "2026")
+
+    assert sheets_service.tamanho_telegram(resposta) <= 4096
+    assert "Exibindo 0 de 1 movimentações válidas; listagem reduzida." in resposta
+    assert "Total de gastos registrados: R$ 116.50" in resposta
+
+
+def test_consulta_escapa_caracteres_markdown_na_descricao():
+    planilha = SimpleNamespace(
+        get_all_values=Mock(
+            return_value=[
+                ["Data", "Tipo", "Valor", "Descrição"],
+                ["01/08/2026", "gasto", "1,00", "Compra *especial* _nova_ [teste]"],
+            ]
+        )
+    )
+
+    resposta = consultar_gastos_mes(planilha, "08", "2026")
+
+    assert r"Compra \*especial\* \_nova\_ \[teste]" in resposta
+    assert "listagem reduzida" not in resposta
+
+
+def test_consulta_escapa_markdown_em_categoria_filtros_e_barras_invertidas(
+    monkeypatch,
+):
+    categoria = "Feira [Norte]"
+    conta = "Cartão *A*"
+    monkeypatch.setattr(sheets_service, "CATEGORIAS_PERMITIDAS", [categoria])
+    monkeypatch.setattr(sheets_service, "CONTAS_CARTOES_PERMITIDOS", [conta])
+    planilha = SimpleNamespace(
+        get_all_values=Mock(
+            return_value=[
+                [
+                    "Data",
+                    "Tipo",
+                    "Valor",
+                    "Descrição",
+                    "Parcelas",
+                    "Categoria",
+                    "Forma",
+                    "Conta",
+                ],
+                [
+                    "01/08/2026",
+                    "gasto",
+                    "1,00",
+                    r"Pasta\arquivo [novo] *ok* _sim_ `tag`",
+                    "1",
+                    categoria,
+                    "Pix",
+                    conta,
+                ],
+            ]
+        )
+    )
+
+    resposta = consultar_gastos_mes(
+        planilha, "08", "2026", categoria=categoria, conta_cartao=conta
+    )
+
+    assert r"categoria: Feira \[Norte]" in resposta
+    assert r"conta/cartão: Cartão \*A\*" in resposta
+    assert r"[Feira \[Norte]] Pasta\\arquivo \[novo] \*ok\* \_sim\_ \`tag\`" in resposta
+    assert "Total de gastos registrados: R$ 1.00" in resposta
+    assert sheets_service.tamanho_telegram(resposta) <= 4096

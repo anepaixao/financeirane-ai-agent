@@ -2,7 +2,7 @@ import calendar
 import logging
 import re
 import time
-from datetime import datetime
+from datetime import date, datetime
 from decimal import ROUND_HALF_UP, Decimal
 
 import gspread
@@ -11,6 +11,7 @@ from gspread.exceptions import APIError
 from financeirane.config import (
     APP_ENV,
     CATEGORIAS_PERMITIDAS,
+    CONTAS_CARTOES_PERMITIDOS,
     FORMAS_PAGAMENTO_PERMITIDAS,
     GOOGLE_CREDENTIALS_FILE,
     MAX_PARCELAS,
@@ -19,7 +20,7 @@ from financeirane.config import (
     TIPOS_PERMITIDOS,
 )
 from financeirane.domain.exceptions import EntradaInvalidaError
-from financeirane.domain.validators import validar_periodo_consulta
+from financeirane.domain.periodos_consulta import intervalo_mes
 from financeirane.logging_config import duracao_ms, iniciar_medicao
 
 MAX_TENTATIVAS_ESCRITA = 3
@@ -27,6 +28,7 @@ TEMPO_ESPERA_INICIAL = 2
 STATUS_TRANSIENTES = {408, 429, 500, 502, 503, 504}
 logger = logging.getLogger("sheets_service")
 CENTAVOS_POR_REAL = Decimal("100")
+MAX_CARACTERES_TELEGRAM = 4096
 VALOR_BRASILEIRO = re.compile(
     r"(?:[0-9]+(?:,[0-9]{1,2})?|[1-9][0-9]{0,2}(?:\.[0-9]{3})+,[0-9]{1,2})"
 )
@@ -99,6 +101,63 @@ def ler_valor_monetario(valor):
     if not quantia.is_finite() or quantia <= 0:
         raise ValueError("Valor monetário inválido.")
     return quantia
+
+
+def escapar_markdown(texto):
+    return re.sub(r"[\\_*`\[]", lambda match: "\\" + match.group(), texto)
+
+
+def tamanho_telegram(texto):
+    return len(texto.encode("utf-16-le")) // 2
+
+
+def montar_resposta_consulta(cabecalho, filtros, detalhes, rodape, aviso):
+    partes = [cabecalho]
+    if filtros:
+        partes.append(filtros)
+    partes.extend(("\n".join(detalhes), rodape))
+    if aviso:
+        partes.append(aviso)
+    resposta = "\n\n".join(partes)
+    if tamanho_telegram(resposta) <= MAX_CARACTERES_TELEGRAM:
+        return resposta
+
+    selecionados = []
+    for detalhe in detalhes:
+        quantidade = len(selecionados) + 1
+        nota = (
+            f"Exibindo {quantidade} de {len(detalhes)} movimentações válidas; "
+            "listagem reduzida."
+        )
+        partes_reduzidas = [cabecalho]
+        if filtros:
+            partes_reduzidas.append(filtros)
+        partes_reduzidas.append(nota)
+        partes_reduzidas.append("\n".join((*selecionados, detalhe)))
+        partes_reduzidas.append(rodape)
+        if aviso:
+            partes_reduzidas.append(aviso)
+        if tamanho_telegram("\n\n".join(partes_reduzidas)) > MAX_CARACTERES_TELEGRAM:
+            break
+        selecionados.append(detalhe)
+
+    nota = (
+        f"Exibindo {len(selecionados)} de {len(detalhes)} movimentações válidas; "
+        "listagem reduzida."
+    )
+    partes_reduzidas = [cabecalho]
+    if filtros:
+        partes_reduzidas.append(filtros)
+    partes_reduzidas.append(nota)
+    if selecionados:
+        partes_reduzidas.append("\n".join(selecionados))
+    partes_reduzidas.append(rodape)
+    if aviso:
+        partes_reduzidas.append(aviso)
+    resposta = "\n\n".join(partes_reduzidas)
+    if tamanho_telegram(resposta) > MAX_CARACTERES_TELEGRAM:
+        raise EntradaInvalidaError("Resumo da consulta excede o limite do Telegram.")
+    return resposta
 
 
 def normalizar_categoria(categoria):
@@ -241,9 +300,32 @@ def registrar_movimentacao(planilha, dados):
 
 
 def consultar_gastos_mes(
-    planilha, mes_alvo, ano_alvo, *, tipo=None, categoria=None, forma_pagamento=None
+    planilha,
+    mes_alvo,
+    ano_alvo,
+    *,
+    tipo=None,
+    categoria=None,
+    forma_pagamento=None,
+    conta_cartao=None,
+    inicio=None,
+    fim=None,
 ):
-    validar_periodo_consulta(mes_alvo, ano_alvo)
+    if inicio is None and fim is None:
+        inicio, fim = intervalo_mes(mes_alvo, ano_alvo)
+        periodo_rotulo = f"{mes_alvo}/{ano_alvo}"
+        periodo_descricao = f"mês {periodo_rotulo}"
+    elif (
+        mes_alvo is not None
+        or ano_alvo is not None
+        or type(inicio) is not date
+        or type(fim) is not date
+        or inicio > fim
+    ):
+        raise EntradaInvalidaError("Período de consulta inválido.")
+    else:
+        periodo_rotulo = f"{inicio:%d/%m/%Y} a {fim:%d/%m/%Y}"
+        periodo_descricao = f"período {periodo_rotulo}"
     if (
         (
             tipo is not None
@@ -262,31 +344,39 @@ def consultar_gastos_mes(
                 or forma_pagamento not in FORMAS_PAGAMENTO_PERMITIDAS
             )
         )
+        or (
+            conta_cartao is not None
+            and (
+                not isinstance(conta_cartao, str)
+                or conta_cartao not in CONTAS_CARTOES_PERMITIDOS
+            )
+        )
     ):
         raise EntradaInvalidaError("Filtros de consulta inválidos.")
 
     tipo_efetivo = tipo if tipo is not None else "gasto"
     filtros = []
     if tipo is not None:
-        filtros.append(f"tipo: {tipo}")
+        filtros.append(f"tipo: {escapar_markdown(tipo)}")
     if categoria is not None:
-        filtros.append(f"categoria: {categoria}")
+        filtros.append(f"categoria: {escapar_markdown(categoria)}")
     if forma_pagamento is not None:
-        filtros.append(f"forma de pagamento: {forma_pagamento}")
+        filtros.append(f"forma de pagamento: {escapar_markdown(forma_pagamento)}")
+    if conta_cartao is not None:
+        filtros.append(f"conta/cartão: {escapar_markdown(conta_cartao)}")
     linha_filtros = f"Filtros: {'; '.join(filtros)}" if filtros else ""
 
-    inicio = iniciar_medicao()
+    inicio_medicao = iniciar_medicao()
     logger.info(
-        "Buscando gastos para período. operacao=consultar_gastos_mes mes=%s ano=%s",
-        mes_alvo,
-        ano_alvo,
+        "Buscando movimentações para período. operacao=consultar_gastos_mes tipo=%s",
+        tipo_efetivo,
     )
 
     todas_as_linhas = planilha.get_all_values()[1:]
     logger.info(
         "Linhas lidas da planilha. operacao=consultar_gastos_mes total_linhas=%s duracao_ms=%s",
         len(todas_as_linhas),
-        duracao_ms(inicio),
+        duracao_ms(inicio_medicao),
     )
 
     total = Decimal("0")
@@ -305,11 +395,7 @@ def consultar_gastos_mes(
             )
             continue
 
-        if (
-            f"{data_dt.month:02d}" != mes_alvo
-            or f"{data_dt.year}" != ano_alvo
-            or linha[1] != tipo_efetivo
-        ):
+        if not inicio <= data_dt.date() <= fim or linha[1] != tipo_efetivo:
             continue
         categoria_linha = linha[5] if len(linha) >= 6 and linha[5] else "Outros"
         if categoria is not None and categoria_linha != categoria:
@@ -317,6 +403,8 @@ def consultar_gastos_mes(
         if forma_pagamento is not None and (
             len(linha) < 7 or linha[6] != forma_pagamento
         ):
+            continue
+        if conta_cartao is not None and (len(linha) < 8 or linha[7] != conta_cartao):
             continue
         try:
             if len(linha) < 4 or not linha[3].strip():
@@ -330,7 +418,10 @@ def consultar_gastos_mes(
             )
             continue
         total += valor_num
-        detalhes.append(f"• [{categoria_linha}] {linha[3]}: R$ {valor_num:.2f}")
+        detalhes.append(
+            f"• [{escapar_markdown(categoria_linha)}] "
+            f"{escapar_markdown(linha[3])}: R$ {valor_num:.2f}"
+        )
 
     aviso = (
         "⚠️ Alguns registros correspondentes têm dados inválidos; o total pode estar incompleto."
@@ -346,17 +437,20 @@ def consultar_gastos_mes(
             if tipo_efetivo == "receita"
             else "Total de gastos registrados"
         )
-        partes = [f"📊 *{titulo} ({mes_alvo}/{ano_alvo})*"]
-        if linha_filtros:
-            partes.append(linha_filtros)
-        partes.append("\n".join(detalhes))
-        partes.append(f"💰 *{total_rotulo}: R$ {total:.2f}*")
-        if aviso:
-            partes.append(aviso)
-        return "\n\n".join(partes)
+        return montar_resposta_consulta(
+            f"📊 *{titulo} ({periodo_rotulo})*",
+            linha_filtros,
+            detalhes,
+            f"💰 *{total_rotulo}: R$ {total:.2f}*",
+            aviso,
+        )
 
     if tipo_efetivo == "receita":
-        resposta = f"🔍 Não encontrei nenhuma receita registrada para o mês {mes_alvo}/{ano_alvo}."
+        resposta = (
+            f"🔍 Não encontrei nenhuma receita registrada para o {periodo_descricao}."
+        )
     else:
-        resposta = f"🔍 Não encontrei nenhum gasto registrado para o mês {mes_alvo}/{ano_alvo}."
+        resposta = (
+            f"🔍 Não encontrei nenhum gasto registrado para o {periodo_descricao}."
+        )
     return "\n".join(parte for parte in (resposta, linha_filtros, aviso) if parte)

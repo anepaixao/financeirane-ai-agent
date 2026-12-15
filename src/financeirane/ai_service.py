@@ -23,7 +23,8 @@ from financeirane.domain.exceptions import (
     InterpretacaoIAError,
 )
 from financeirane.domain.models import RegistroFinanceiro
-from financeirane.domain.validators import validar_periodo_consulta, validar_registro
+from financeirane.domain.periodos_consulta import validar_especificacao_periodo
+from financeirane.domain.validators import validar_registro
 from financeirane.logging_config import duracao_ms, iniciar_medicao
 
 client = genai.Client(api_key=GEMINI_API_KEY)
@@ -41,7 +42,8 @@ CHAVES_REGISTRO = {
     "conta_cartao",
 }
 CHAVES_CONSULTA = {"intencao", "mes", "ano"}
-FILTROS_CONSULTA = {"tipo", "categoria", "forma_pagamento"}
+CHAVES_CONSULTA_PERIODO = {"intencao", "periodo"}
+FILTROS_CONSULTA = {"tipo", "categoria", "forma_pagamento", "conta_cartao"}
 PARCELA_EXISTENTE = re.compile(
     r"\b(?:\d+\s*[ao]?|segunda)\s+(?:e\s+ultima\s+)?parcela\b"
     r"|\bultima\s+parcela\b"
@@ -92,15 +94,23 @@ Se for para REGISTRAR um gasto ou receita:
   "conta_cartao": "uma das contas/cartões da lista"
 }}
 
-Se for para CONSULTAR ou perguntar quanto tem para pagar/gasto:
+Se for para CONSULTAR gastos ou receitas já registrados em Movimentações:
 {{
   "intencao": "consultar",
   "mes": "MM",
   "ano": "AAAA"
 }}
-Para consultas, inclua opcionalmente "tipo" ("gasto" ou "receita"), "categoria" e
-"forma_pagamento" quando solicitados. Use somente categorias e formas permitidas acima.
+Para consultas, inclua opcionalmente "tipo" ("gasto" ou "receita"), "categoria",
+"forma_pagamento" e "conta_cartao" quando solicitados. Use somente os valores permitidos acima.
 Sem filtro de tipo, a consulta continua sendo de gastos. Não inclua filtros não solicitados.
+Não trate compras no crédito como faturas pendentes nem calcule saldo bancário.
+Para consultas de mês e ano específicos, mantenha o JSON com "mes" e "ano".
+Para outros períodos, use "periodo" no lugar de "mes" e "ano":
+- mês atual: {{"tipo": "mes_atual"}}; mês anterior: {{"tipo": "mes_anterior"}};
+- ano atual: {{"tipo": "ano_atual"}}; ano específico: {{"tipo": "ano", "ano": "AAAA"}};
+- intervalo explícito: {{"tipo": "intervalo", "inicio": "DD/MM/AAAA", "fim": "DD/MM/AAAA"}};
+- últimos N dias: {{"tipo": "ultimos_dias", "dias": N}}.
+Não invente datas ausentes ou anos para intervalos ambíguos.
 """
 
 
@@ -159,12 +169,13 @@ def validar_resposta_gemini(conteudo):
 
     if intencao == "consultar":
         chaves_recebidas = set(dados.keys())
-        if not CHAVES_CONSULTA <= chaves_recebidas or chaves_recebidas - (
-            CHAVES_CONSULTA | FILTROS_CONSULTA
+        chaves_base = CHAVES_CONSULTA_PERIODO if "periodo" in dados else CHAVES_CONSULTA
+        if not chaves_base <= chaves_recebidas or chaves_recebidas - (
+            chaves_base | FILTROS_CONSULTA
         ):
             raise InterpretacaoIAError(
                 "Resposta de consulta fora do padrão. "
-                f"Chaves obrigatórias: {sorted(CHAVES_CONSULTA)}. "
+                f"Chaves obrigatórias: {sorted(chaves_base)}. "
                 f"Chaves recebidas: {sorted(chaves_recebidas)}."
             )
 
@@ -185,11 +196,20 @@ def validar_resposta_gemini(conteudo):
                     or dados["forma_pagamento"] not in FORMAS_PAGAMENTO_PERMITIDAS
                 )
             )
+            or (
+                "conta_cartao" in dados
+                and (
+                    not isinstance(dados["conta_cartao"], str)
+                    or dados["conta_cartao"] not in CONTAS_CARTOES_PERMITIDOS
+                )
+            )
         ):
             raise InterpretacaoIAError("Filtros de consulta inválidos.")
 
         try:
-            validar_periodo_consulta(dados["mes"], dados["ano"])
+            validar_especificacao_periodo(
+                {chave: dados[chave] for chave in chaves_base - {"intencao"}}
+            )
         except EntradaInvalidaError as exc:
             raise InterpretacaoIAError("Período de consulta inválido.") from exc
 

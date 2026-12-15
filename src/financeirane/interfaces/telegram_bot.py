@@ -12,9 +12,40 @@ from financeirane.domain.exceptions import (
     IAQuotaExcedidaError,
     InterpretacaoIAError,
 )
+from financeirane.domain.periodos_consulta import resolver_intervalo_consulta
 from financeirane.logging_config import duracao_ms, iniciar_medicao, mascarar_id
 
 logger = logging.getLogger("main")
+
+MENSAGEM_PERIODO_CONFLITANTE = "Especifique um único período por consulta (por exemplo, um mês ou um intervalo de datas)."
+PADRAO_MES_ATUAL = re.compile(
+    r"\b(?:esse|este|desse|neste|deste|nesse) mes\b|\bmes atual\b"
+)
+PADRAO_MES_ANTERIOR = re.compile(r"\b(?:mes anterior|mes passado)\b")
+PADRAO_ANO_ATUAL = re.compile(r"\b(?:este|esse|neste|desse) ano\b|\bano atual\b")
+PADRAO_ULTIMOS_DIAS = re.compile(r"\bultimos\s+([0-9]+)\s+dias\b")
+PADRAO_INTERVALO = re.compile(
+    r"(?<![0-9])(?P<inicio>[0-9]{2}/[0-9]{2}/[0-9]{4})"
+    r"\s+(?:a|ate|e)\s+"
+    r"(?P<fim>[0-9]{2}/[0-9]{2}/[0-9]{4})(?![0-9])"
+)
+PADRAO_MES_EXPLICITO = re.compile(
+    r"\b(?:janeiro|fevereiro|marco|abril|maio|junho|julho|agosto|setembro|outubro|novembro|dezembro)\s+de\s+[0-9]{4}\b"
+)
+PADRAO_MESES_ANO_COMPARTILHADO = re.compile(
+    r"\b(?:janeiro|fevereiro|marco|abril|maio|junho|julho|agosto|setembro|outubro|novembro|dezembro)"
+    r"\s+(?:e|ou|versus|vs)\s+"
+    r"(?:janeiro|fevereiro|marco|abril|maio|junho|julho|agosto|setembro|outubro|novembro|dezembro)"
+    r"\s+de\s+[0-9]{4}\b"
+)
+PADRAO_ANO_EXPLICITO = re.compile(r"\b(?:em|no|de)\s+[0-9]{4}\b")
+PADRAO_DATA_NUMERICA_CONSULTA = re.compile(
+    r"(?<![0-9])[0-9]{2}/[0-9]{2}(?:/[0-9]{4})?(?![0-9])"
+)
+
+
+class PeriodoConflitanteError(EntradaInvalidaError):
+    pass
 
 
 def normalizar_texto_consulta(texto):
@@ -28,15 +59,7 @@ def normalizar_texto_consulta(texto):
 
 
 def consulta_mes_atual(texto):
-    texto_normalizado = normalizar_texto_consulta(texto)
-    expressoes_relativas = (
-        "esse mes",
-        "este mes",
-        "desse mes",
-        "neste mes",
-        "deste mes",
-    )
-    return any(expressao in texto_normalizado for expressao in expressoes_relativas)
+    return PADRAO_MES_ATUAL.search(normalizar_texto_consulta(texto)) is not None
 
 
 def resolver_periodo_consulta(texto, dados):
@@ -45,6 +68,74 @@ def resolver_periodo_consulta(texto, dados):
         return f"{hoje.month:02d}", str(hoje.year)
 
     return dados.get("mes"), dados.get("ano")
+
+
+def especificacao_periodo_relativo(texto):
+    normalizado = normalizar_texto_consulta(texto)
+    if PADRAO_MESES_ANO_COMPARTILHADO.search(normalizado):
+        raise PeriodoConflitanteError(MENSAGEM_PERIODO_CONFLITANTE)
+    meses_explicitos = list(PADRAO_MES_EXPLICITO.finditer(normalizado))
+    anos_explicitos = [
+        match
+        for match in PADRAO_ANO_EXPLICITO.finditer(normalizado)
+        if not any(mes.start() <= match.start() < mes.end() for mes in meses_explicitos)
+    ]
+    if len(meses_explicitos) + len(anos_explicitos) > 1:
+        raise PeriodoConflitanteError(MENSAGEM_PERIODO_CONFLITANTE)
+    referencias = []
+    for padrao, tipo in (
+        (PADRAO_MES_ATUAL, "mes_atual"),
+        (PADRAO_MES_ANTERIOR, "mes_anterior"),
+        (PADRAO_ANO_ATUAL, "ano_atual"),
+    ):
+        referencias.extend(
+            (match, (tipo, None)) for match in padrao.finditer(normalizado)
+        )
+    referencias.extend(
+        (match, ("ultimos_dias", int(match.group(1))))
+        for match in PADRAO_ULTIMOS_DIAS.finditer(normalizado)
+    )
+    periodos_distintos = {referencia for _, referencia in referencias}
+    if len(periodos_distintos) > 1:
+        raise PeriodoConflitanteError(MENSAGEM_PERIODO_CONFLITANTE)
+
+    intervalos = list(PADRAO_INTERVALO.finditer(normalizado))
+    if len(intervalos) > 1:
+        raise PeriodoConflitanteError(MENSAGEM_PERIODO_CONFLITANTE)
+    if intervalos:
+        if meses_explicitos or anos_explicitos:
+            raise PeriodoConflitanteError(MENSAGEM_PERIODO_CONFLITANTE)
+        intervalo = intervalos[0]
+        if any(
+            not (intervalo.start() <= data.start() and data.end() <= intervalo.end())
+            for data in PADRAO_DATA_NUMERICA_CONSULTA.finditer(normalizado)
+        ):
+            raise PeriodoConflitanteError(MENSAGEM_PERIODO_CONFLITANTE)
+        for referencia, _ in referencias:
+            entre = (
+                normalizado[referencia.end() : intervalo.start()]
+                if referencia.end() <= intervalo.start()
+                else normalizado[intervalo.end() : referencia.start()]
+            )
+            if re.search(r"\b(?:e|ou|versus|vs|comparad\w*|compar\w*)\b", entre):
+                raise PeriodoConflitanteError(MENSAGEM_PERIODO_CONFLITANTE)
+        return {
+            "periodo": {
+                "tipo": "intervalo",
+                "inicio": intervalo.group("inicio"),
+                "fim": intervalo.group("fim"),
+            }
+        }
+
+    if referencias:
+        if meses_explicitos or anos_explicitos:
+            raise PeriodoConflitanteError(MENSAGEM_PERIODO_CONFLITANTE)
+        tipo, dias = next(iter(periodos_distintos))
+        periodo = {"tipo": tipo}
+        if dias is not None:
+            periodo["dias"] = dias
+        return {"periodo": periodo}
+    return None
 
 
 MESES_NOMEADOS = (
@@ -230,15 +321,41 @@ def registrar_handlers(bot, planilha):
                 return
 
             if intencao == "consultar":
-                mes_consulta, ano_consulta = resolver_periodo_consulta(texto, dados)
                 filtros = {
                     chave: dados[chave]
-                    for chave in ("tipo", "categoria", "forma_pagamento")
+                    for chave in (
+                        "tipo",
+                        "categoria",
+                        "forma_pagamento",
+                        "conta_cartao",
+                    )
                     if chave in dados
                 }
-                resposta = consultar_gastos_mes(
-                    planilha, mes_consulta, ano_consulta, **filtros
-                )
+                periodo_texto = especificacao_periodo_relativo(texto)
+                if "periodo" in dados or (
+                    periodo_texto
+                    and (
+                        periodo_texto["periodo"]["tipo"] == "intervalo"
+                        or not consulta_mes_atual(texto)
+                    )
+                ):
+                    especificacao = periodo_texto or {"periodo": dados["periodo"]}
+                    inicio_periodo, fim_periodo = resolver_intervalo_consulta(
+                        especificacao, data_atual_bahia()
+                    )
+                    resposta = consultar_gastos_mes(
+                        planilha,
+                        None,
+                        None,
+                        inicio=inicio_periodo,
+                        fim=fim_periodo,
+                        **filtros,
+                    )
+                else:
+                    mes_consulta, ano_consulta = resolver_periodo_consulta(texto, dados)
+                    resposta = consultar_gastos_mes(
+                        planilha, mes_consulta, ano_consulta, **filtros
+                    )
                 bot.send_message(chat_id, resposta, parse_mode="Markdown")
                 logger.info(
                     "Fluxo de consulta concluído com sucesso. operacao=consultar_movimentacoes duracao_ms=%s",
@@ -263,6 +380,11 @@ def registrar_handlers(bot, planilha):
             )
         except IAErroInesperado:
             bot.send_message(chat_id, "Ops, ocorreu um erro ao processar o seu pedido.")
+        except PeriodoConflitanteError:
+            bot.send_message(chat_id, MENSAGEM_PERIODO_CONFLITANTE)
+            logger.warning(
+                "Períodos conflitantes na consulta. operacao=resolver_periodo_consulta"
+            )
         except EntradaInvalidaError as exc:
             if informar_data_numerica_invalida(bot, chat_id, texto):
                 return

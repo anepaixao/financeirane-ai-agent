@@ -3,6 +3,7 @@ import logging
 import runpy
 import sys
 from dataclasses import dataclass
+from datetime import date
 from datetime import datetime as DateTime
 from types import ModuleType, SimpleNamespace
 from unittest.mock import Mock, patch
@@ -512,6 +513,225 @@ def test_consulta_com_filtros_encaminha_parametros_sem_registrar():
     )
 
 
+def test_consulta_mensal_encaminha_conta_cartao_sem_mudar_contrato():
+    bot, dependencias = preparar_handler()
+    dependencias["interpretar_mensagem"].return_value = {
+        "intencao": "consultar",
+        "mes": "08",
+        "ano": "2026",
+        "conta_cartao": "Nubank",
+    }
+
+    bot.handler(criar_mensagem("gastos no Nubank em agosto de 2026"))
+
+    dependencias["consultar_gastos_mes"].assert_called_once_with(
+        dependencias["planilha"], "08", "2026", conta_cartao="Nubank"
+    )
+    dependencias["registrar_movimentacao"].assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("texto", "dados", "inicio", "fim"),
+    [
+        (
+            "gastos no mês anterior",
+            {"mes": "01", "ano": "1999"},
+            date(2026, 12, 1),
+            date(2026, 12, 31),
+        ),
+        (
+            "receitas neste ano",
+            {"mes": "01", "ano": "1999"},
+            date(2027, 1, 1),
+            date(2027, 12, 31),
+        ),
+        (
+            "gastos nos últimos 3 dias",
+            {"mes": "01", "ano": "1999"},
+            date(2026, 12, 30),
+            date(2027, 1, 1),
+        ),
+        (
+            "gastos de 28/02/2024 a 01/03/2024",
+            {
+                "periodo": {
+                    "tipo": "intervalo",
+                    "inicio": "28/02/2024",
+                    "fim": "01/03/2024",
+                }
+            },
+            date(2024, 2, 28),
+            date(2024, 3, 1),
+        ),
+    ],
+)
+def test_consulta_periodo_encaminha_limites_deterministicos(
+    monkeypatch, texto, dados, inicio, fim
+):
+    bot, dependencias = preparar_handler()
+    dependencias["interpretar_mensagem"].return_value = {
+        "intencao": "consultar",
+        **dados,
+    }
+    monkeypatch.setattr(telegram_bot, "data_atual_bahia", lambda: date(2027, 1, 1))
+
+    bot.handler(criar_mensagem(texto))
+
+    dependencias["consultar_gastos_mes"].assert_called_once_with(
+        dependencias["planilha"], None, None, inicio=inicio, fim=fim
+    )
+    dependencias["registrar_movimentacao"].assert_not_called()
+
+
+def test_consulta_periodo_invalido_nao_chama_planilha(monkeypatch):
+    bot, dependencias = preparar_handler()
+    dependencias["interpretar_mensagem"].return_value = {
+        "intencao": "consultar",
+        "periodo": {"tipo": "ultimos_dias", "dias": 0},
+    }
+    monkeypatch.setattr(telegram_bot, "data_atual_bahia", lambda: date(2027, 1, 1))
+
+    bot.handler(criar_mensagem("gastos nos últimos 0 dias"))
+
+    dependencias["consultar_gastos_mes"].assert_not_called()
+    assert bot.send_message.call_args_list[-1].args == (
+        CHAT_ID,
+        "Ops, ocorreu um erro ao processar o seu pedido.",
+    )
+
+
+@pytest.mark.parametrize(
+    "texto",
+    [
+        "gastos deste mês e do mês anterior",
+        "gastos dos últimos 7 dias e últimos 30 dias",
+        "gastos de janeiro de 2026 e deste mês",
+        "gastos de janeiro de 2026 e fevereiro de 2026",
+        "gastos em 2025 e em 2026",
+        "gastos de 01/01/2026 a 31/01/2026 e deste mês",
+        "gastos de 01/01/2026 a 31/01/2026 e de 01/02/2026 a 28/02/2026",
+        "Gastos neste mês comparados ao intervalo de 01/01/2026 a 31/01/2026",
+        "Gastos em janeiro e fevereiro de 2026",
+        "Gastos de 01/01/2026 a 31/01/2026 e de 01/02/2026",
+    ],
+)
+def test_consulta_com_periodos_conflitantes_solicita_um_periodo_sem_ler_planilha(texto):
+    bot, dependencias = preparar_handler()
+    dependencias["interpretar_mensagem"].return_value = {
+        "intencao": "consultar",
+        "mes": "01",
+        "ano": "2026",
+    }
+
+    bot.handler(criar_mensagem(texto))
+
+    dependencias["consultar_gastos_mes"].assert_not_called()
+    dependencias["registrar_movimentacao"].assert_not_called()
+    bot.send_message.assert_any_call(CHAT_ID, telegram_bot.MENSAGEM_PERIODO_CONFLITANTE)
+
+
+@pytest.mark.parametrize(
+    "texto",
+    [
+        "gastos de 01/01/2026 a 31/01/2026 deste mês",
+        "gastos deste mês de 01/01/2026 a 31/01/2026",
+    ],
+)
+def test_intervalo_explicito_prevalece_sobre_referencia_relativa_incidental(
+    monkeypatch, texto
+):
+    bot, dependencias = preparar_handler()
+    dependencias["interpretar_mensagem"].return_value = {
+        "intencao": "consultar",
+        "mes": "12",
+        "ano": "2025",
+    }
+    monkeypatch.setattr(telegram_bot, "data_atual_bahia", lambda: date(2026, 1, 15))
+
+    bot.handler(criar_mensagem(texto))
+
+    dependencias["consultar_gastos_mes"].assert_called_once_with(
+        dependencias["planilha"],
+        None,
+        None,
+        inicio=date(2026, 1, 1),
+        fim=date(2026, 1, 31),
+    )
+
+
+@pytest.mark.parametrize(
+    ("texto", "inicio", "fim"),
+    [
+        ("gastos deste mês", date(2027, 1, 1), date(2027, 1, 31)),
+        ("gastos no mês anterior", date(2026, 12, 1), date(2026, 12, 31)),
+    ],
+)
+def test_periodo_relativo_textual_prevalece_sobre_intervalo_errado_do_gemini(
+    monkeypatch, texto, inicio, fim
+):
+    bot, dependencias = preparar_handler()
+    dependencias["interpretar_mensagem"].return_value = {
+        "intencao": "consultar",
+        "periodo": {
+            "tipo": "intervalo",
+            "inicio": "01/02/2025",
+            "fim": "28/02/2025",
+        },
+    }
+    monkeypatch.setattr(telegram_bot, "data_atual_bahia", lambda: date(2027, 1, 15))
+
+    bot.handler(criar_mensagem(texto))
+
+    dependencias["consultar_gastos_mes"].assert_called_once_with(
+        dependencias["planilha"], None, None, inicio=inicio, fim=fim
+    )
+    dependencias["registrar_movimentacao"].assert_not_called()
+
+
+def test_intervalo_explicito_textual_prevalece_sobre_intervalo_errado_do_gemini(
+    monkeypatch,
+):
+    bot, dependencias = preparar_handler()
+    dependencias["interpretar_mensagem"].return_value = {
+        "intencao": "consultar",
+        "periodo": {
+            "tipo": "intervalo",
+            "inicio": "01/02/2025",
+            "fim": "28/02/2025",
+        },
+    }
+    monkeypatch.setattr(telegram_bot, "data_atual_bahia", lambda: date(2027, 1, 15))
+
+    bot.handler(criar_mensagem("gastos de 01/01/2026 a 31/01/2026"))
+
+    dependencias["consultar_gastos_mes"].assert_called_once_with(
+        dependencias["planilha"],
+        None,
+        None,
+        inicio=date(2026, 1, 1),
+        fim=date(2026, 1, 31),
+    )
+
+
+def test_periodo_da_ia_e_usado_sem_especificacao_deterministica(monkeypatch):
+    bot, dependencias = preparar_handler()
+    dependencias["interpretar_mensagem"].return_value = {
+        "intencao": "consultar",
+        "periodo": {"tipo": "ano", "ano": "2025"},
+    }
+    monkeypatch.setattr(telegram_bot, "data_atual_bahia", lambda: date(2027, 1, 15))
+
+    bot.handler(criar_mensagem("mostre meus gastos do ano solicitado"))
+
+    dependencias["consultar_gastos_mes"].assert_called_once_with(
+        dependencias["planilha"],
+        None,
+        None,
+        inicio=date(2025, 1, 1),
+        fim=date(2025, 12, 31),
+    )
+
+
 class DataFixa:
     @staticmethod
     def now(_timezone):
@@ -526,6 +746,7 @@ class DataFixa:
         "meus gastos desse mês",
         "quanto gastei neste mês?",
         "meus gastos deste mês",
+        "gastos do mês atual",
     ],
 )
 def test_consulta_relativa_mes_atual_usa_periodo_da_aplicacao(monkeypatch, texto):
