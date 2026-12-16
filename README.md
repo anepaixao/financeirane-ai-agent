@@ -13,7 +13,7 @@ As mensagens, valores, IDs e credenciais apresentados nesta documentação são 
 | Item | Status |
 | --- | --- |
 | Versão do MVP | v1.0.0 |
-| Evolução atual | V2.1: núcleo de compromissos e receitas previstas implementado; uso pelo bot ainda não integrado |
+| Evolução atual | V2.1: núcleo de compromissos e receitas previstas implementado; consulta de compromissos pelo bot em desenvolvimento |
 | Foco | Uso pessoal e portfólio |
 | Próxima etapa | Sprint 5: consultas financeiras em desenvolvimento, ainda não implantadas em produção |
 | Repositório | `financeirane-ai-agent` |
@@ -53,7 +53,7 @@ A FinanceirAne interpreta a mensagem, valida os campos e grava os dados de forma
 - Inicialização do bot organizada em funções testáveis.
 - Base inicial de testes automatizados com pytest.
 
-O pacote também contém modelos e repositórios para compromissos financeiros e receitas previstas. Esses recursos ainda não são comandos do bot nem alteram automaticamente as movimentações realizadas.
+O pacote também contém modelos e repositórios para compromissos financeiros e receitas previstas. O bot pode consultar compromissos; cadastro, pagamento e receitas previstas ainda não são comandos do bot. Nenhuma dessas consultas altera movimentações realizadas.
 
 ## 🏗️ Arquitetura atual
 
@@ -87,6 +87,8 @@ Google Sheets
 | `src/financeirane/sheets_service.py` | Conecta ao Google Sheets, consulta registros e persiste movimentações. |
 | `src/financeirane/domain/` | Define modelos, validações e exceções de domínio. |
 | `src/financeirane/repositories/` | Define contratos e implementações em memória e Google Sheets para compromissos e receitas previstas. |
+| `src/financeirane/services/consulta_compromissos.py` | Filtra, ordena e soma compromissos sem escrever na planilha. |
+| `src/financeirane/formatacao_respostas.py` | Limita respostas extensas do Telegram preservando totais e filtros. |
 | `ai_service.py`, `sheets_service.py`, `config.py`, `logging_config.py`, `models.py`, `validators.py`, `exceptions.py` | Wrappers temporários de compatibilidade para imports antigos. |
 | `tests/` | Contém testes automatizados com pytest. |
 | `scripts/teste_gemini.py` | Lista modelos disponíveis para a chave Gemini configurada. |
@@ -359,7 +361,7 @@ Os adaptadores de repositório usam abas próprias, que precisam ser criadas **m
 
 Nessas duas abas, `ID` é um UUID textual, por exemplo `00000000-0000-4000-8000-000000000001`. Valores são gravados com duas casas e vírgula decimal (`1.234,56`); datas usam `DD/MM/AAAA`. `Compromissos` aceita os tipos `conta`, `assinatura`, `parcela` e `outro`, e os estados `pendente` e `pago`. `Receitas Previstas` aceita apenas o estado `prevista`. O cabeçalho e os registros lidos são validados; UUID duplicado ou dados inválidos impedem a operação.
 
-Os adaptadores oferecem criar, buscar, listar e atualizar por UUID, mas **não estão integrados aos comandos do Telegram**. Não é possível cadastrar ou consultar compromissos e receitas previstas pelo bot nesta etapa; tampouco há confirmação de recebimento, vínculo com receitas realizadas ou recorrência. A persistência foi validada de forma controlada na planilha de desenvolvimento na Sprint 4 (PR #30), sem integrar essas funções ao bot.
+Os adaptadores oferecem criar, buscar, listar e atualizar por UUID. O bot agora consulta compromissos por estado (`pendente`, `pago`, `atrasados` ou todos) e vencimento (data, intervalo inclusivo, hoje, próximos N dias, mês ou todos os vencimentos). Consultas operacionais de vencimentos de hoje e próximos N dias usam `pendente` por padrão, salvo pedido explícito por pagos ou todos. Os próximos N dias incluem hoje e terminam em hoje + N - 1 dias. Atraso é calculado em relação à data de `America/Bahia`, sem novo estado persistido. A resposta mostra período, filtro, quantidade, total e detalhes em ordem de vencimento; se ficar extensa, os detalhes são reduzidos sem alterar o total. A aba `Compromissos` precisa existir para essa consulta. O modelo não guarda a data efetiva de pagamento: perguntas sobre *quando* um compromisso foi pago não podem ser respondidas usando seu vencimento. Estados contraditórios pedem esclarecimento; a classificação textual cobre apenas expressões comuns e não é um parser completo. O bot ainda não cadastra nem marca compromissos como pagos e não consulta receitas previstas; não há confirmação de recebimento, vínculo com receitas realizadas ou recorrência. A persistência foi validada de forma controlada na planilha de desenvolvimento na Sprint 4 (PR #30). Esta extensão da Sprint 5 ainda não foi implantada em produção.
 
 Em criações com timeout, o adaptador tenta confirmar o UUID gravado sem repetir automaticamente a escrita. Quando não consegue confirmar, a exceção de criação indeterminada preserva esse UUID para reconciliação antes de qualquer nova tentativa. O Google Sheets não oferece atualização condicional por UUID nem transação entre abas: mesmo verificando o ID antes da atualização, edições concorrentes podem causar inconsistências. A implementação pressupõe uma única instância realizando escritas automáticas.
 
@@ -556,10 +558,10 @@ Mensagens com períodos conflitantes ou múltiplos períodos não suportados ped
 ## ⚠️ Limitações atuais
 
 - O Google Sheets não oferece transações reais nem rollback.
-- Compromissos e receitas previstas ainda não estão disponíveis no Telegram, embora os adaptadores Sheets tenham sido validados na planilha de desenvolvimento.
+- O Telegram consulta compromissos, mas ainda não permite cadastrá-los ou pagá-los; receitas previstas seguem sem comandos no bot.
 - A interpretação depende da resposta do Gemini e das regras do prompt.
 - A aplicação está configurada para uso pessoal e uma planilha.
-- As consultas cobrem apenas movimentações registradas, não saldos, faturas ou compromissos pendentes.
+- As consultas de movimentações não incluem saldos, faturas ou compromissos pendentes; estes têm uma consulta separada.
 - Ainda não há dashboard implementado.
 - Ainda não há suporte multiusuário completo.
 - A integração contínua com GitHub Actions está configurada e executa as verificações de qualidade e testes.

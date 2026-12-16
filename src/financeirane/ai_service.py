@@ -26,6 +26,7 @@ from financeirane.domain.models import RegistroFinanceiro
 from financeirane.domain.periodos_consulta import validar_especificacao_periodo
 from financeirane.domain.validators import validar_registro
 from financeirane.logging_config import duracao_ms, iniciar_medicao
+from financeirane.services.consulta_compromissos import STATUS_CONSULTA
 
 client = genai.Client(api_key=GEMINI_API_KEY)
 logger = logging.getLogger("ai_service")
@@ -44,6 +45,7 @@ CHAVES_REGISTRO = {
 CHAVES_CONSULTA = {"intencao", "mes", "ano"}
 CHAVES_CONSULTA_PERIODO = {"intencao", "periodo"}
 FILTROS_CONSULTA = {"tipo", "categoria", "forma_pagamento", "conta_cartao"}
+CHAVES_CONSULTA_COMPROMISSOS = {"intencao", "status"}
 PARCELA_EXISTENTE = re.compile(
     r"\b(?:\d+\s*[ao]?|segunda)\s+(?:e\s+ultima\s+)?parcela\b"
     r"|\bultima\s+parcela\b"
@@ -111,6 +113,29 @@ Para outros períodos, use "periodo" no lugar de "mes" e "ano":
 - intervalo explícito: {{"tipo": "intervalo", "inicio": "DD/MM/AAAA", "fim": "DD/MM/AAAA"}};
 - últimos N dias: {{"tipo": "ultimos_dias", "dias": N}}.
 Não invente datas ausentes ou anos para intervalos ambíguos.
+
+Se a pergunta for sobre compromissos financeiros previstos (contas a pagar, já pagas,
+atrasadas ou vencimentos), use a intenção distinta "consultar_compromissos".
+Não confunda "quanto gastei neste mês?" (movimentações registradas) com
+"quanto ainda preciso pagar neste mês?" (compromissos pendentes).
+Exemplos: "tenho contas atrasadas?" usa status "atrasados" sem período;
+"quais contas vencem nos próximos sete dias?" usa status "pendente" e
+periodo {{"tipo": "proximos_dias", "dias": 7}};
+"quais contas deste mês estão pagas?" usa status "pago" e
+periodo {{"tipo": "mes_atual"}}.
+Para próximas contas a pagar, vencimentos de hoje e próximos N dias, use
+"pendente" por padrão, salvo se o usuário pedir explicitamente "todos" ou "pago".
+O compromisso guarda vencimento, não data efetiva de pagamento. Não interprete
+"quais contas paguei hoje?" como contas com vencimento hoje; não infira data
+de pagamento a partir do vencimento.
+Para consultar compromissos, retorne:
+{{"intencao": "consultar_compromissos", "status": "todos"}}
+Status permitidos: "todos", "pendente", "pago", "atrasados".
+Inclua opcionalmente "mes" e "ano" juntos ou "periodo", nunca ambos.
+Para vencimento hoje use periodo {{"tipo": "hoje"}}; para data específica
+{{"tipo": "data", "data": "DD/MM/AAAA"}}; para próximos N dias
+{{"tipo": "proximos_dias", "dias": N}}. Os demais períodos seguem o formato
+de consulta de movimentações. Sem restrição temporal, omita período.
 """
 
 
@@ -213,6 +238,28 @@ def validar_resposta_gemini(conteudo):
         except EntradaInvalidaError as exc:
             raise InterpretacaoIAError("Período de consulta inválido.") from exc
 
+        return dados
+
+    if intencao == "consultar_compromissos":
+        chaves = set(dados)
+        chaves_permitidas = CHAVES_CONSULTA_COMPROMISSOS | {"periodo", "mes", "ano"}
+        if not CHAVES_CONSULTA_COMPROMISSOS <= chaves or chaves - chaves_permitidas:
+            raise InterpretacaoIAError(
+                "Resposta de consulta de compromissos fora do padrão."
+            )
+        if (
+            not isinstance(dados["status"], str)
+            or dados["status"] not in STATUS_CONSULTA
+        ):
+            raise InterpretacaoIAError("Status de consulta de compromissos inválido.")
+        especificacao = {
+            chave: dados[chave] for chave in ("periodo", "mes", "ano") if chave in dados
+        }
+        if especificacao:
+            try:
+                validar_especificacao_periodo(especificacao)
+            except EntradaInvalidaError as exc:
+                raise InterpretacaoIAError("Período de consulta inválido.") from exc
         return dados
 
     raise InterpretacaoIAError("Gemini retornou uma intenção desconhecida ou ausente.")

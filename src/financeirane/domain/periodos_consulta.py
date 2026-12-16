@@ -14,6 +14,9 @@ TIPOS_PERIODO = {
     "ano": {"ano"},
     "intervalo": {"inicio", "fim"},
     "ultimos_dias": {"dias"},
+    "hoje": set(),
+    "data": {"data"},
+    "proximos_dias": {"dias"},
 }
 
 
@@ -59,7 +62,9 @@ def validar_especificacao_periodo(dados):
         fim = data_consulta(periodo["fim"])
         if inicio > fim:
             raise EntradaInvalidaError("Intervalo de consulta inválido.")
-    if tipo == "ultimos_dias" and (
+    if tipo == "data":
+        data_consulta(periodo["data"])
+    if tipo in {"ultimos_dias", "proximos_dias"} and (
         type(periodo["dias"]) is not int or not 1 <= periodo["dias"] <= 3660
     ):
         raise EntradaInvalidaError("Quantidade de dias inválida.")
@@ -77,11 +82,23 @@ def resolver_intervalo_consulta(dados, data_referencia):
     tipo = periodo["tipo"]
     if tipo == "intervalo":
         return data_consulta(periodo["inicio"]), data_consulta(periodo["fim"])
+    if tipo == "data":
+        data_alvo = data_consulta(periodo["data"])
+        return data_alvo, data_alvo
+    if tipo == "hoje":
+        return data_referencia, data_referencia
     if tipo == "ultimos_dias":
         try:
             return data_referencia - timedelta(
                 days=periodo["dias"] - 1
             ), data_referencia
+        except OverflowError as exc:
+            raise EntradaInvalidaError("Período fora do intervalo de datas.") from exc
+    if tipo == "proximos_dias":
+        try:
+            return data_referencia, data_referencia + timedelta(
+                days=periodo["dias"] - 1
+            )
         except OverflowError as exc:
             raise EntradaInvalidaError("Período fora do intervalo de datas.") from exc
 

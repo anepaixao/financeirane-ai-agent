@@ -65,7 +65,7 @@ def criar_mensagem(texto, user_id=AUTHORIZED_USER_ID):
     return mensagem
 
 
-def preparar_handler():
+def preparar_handler(repositorio_compromissos=None):
     planilha = object()
     dependencias = {
         "interpretar_mensagem": Mock(name="interpretar_mensagem"),
@@ -98,9 +98,289 @@ def preparar_handler():
     bot = FakeBot()
 
     with patch.dict(sys.modules, modulos):
-        telegram_bot.registrar_handlers(bot, planilha)
+        telegram_bot.registrar_handlers(bot, planilha, repositorio_compromissos)
 
     return bot, dependencias
+
+
+def test_consulta_compromissos_encaminha_status_periodo_e_repositorio(monkeypatch):
+    repositorio = Mock()
+    bot, dependencias = preparar_handler(repositorio)
+    consulta = Mock(return_value="Resumo de compromissos")
+    monkeypatch.setattr(telegram_bot, "consultar_compromissos", consulta)
+    monkeypatch.setattr(telegram_bot, "data_atual_bahia", lambda: date(2026, 12, 15))
+    dependencias["interpretar_mensagem"].return_value = {
+        "intencao": "consultar_compromissos",
+        "status": "pendente",
+        "periodo": {"tipo": "proximos_dias", "dias": 7},
+    }
+
+    bot.handler(
+        criar_mensagem("Quais compromissos pendentes vencem nos próximos 7 dias?")
+    )
+
+    consulta.assert_called_once_with(
+        repositorio,
+        status="pendente",
+        especificacao={"periodo": {"tipo": "proximos_dias", "dias": 7}},
+        data_referencia=date(2026, 12, 15),
+    )
+    assert bot.send_message.call_args.args == (CHAT_ID, "Resumo de compromissos")
+    assert bot.send_message.call_args.kwargs == {"parse_mode": "Markdown"}
+    dependencias["registrar_movimentacao"].assert_not_called()
+    dependencias["consultar_gastos_mes"].assert_not_called()
+
+
+def test_consulta_compromissos_ambigua_nao_acessa_planilha(monkeypatch):
+    repositorio = Mock()
+    bot, dependencias = preparar_handler(repositorio)
+    consulta = Mock()
+    monkeypatch.setattr(telegram_bot, "consultar_compromissos", consulta)
+    dependencias["interpretar_mensagem"].return_value = {
+        "intencao": "consultar_compromissos",
+        "status": "todos",
+    }
+
+    bot.handler(criar_mensagem("Quanto gastei e quais compromissos tenho?"))
+
+    assert bot.send_message.call_args.args == (
+        CHAT_ID,
+        telegram_bot.MENSAGEM_CONSULTA_AMBIGUA,
+    )
+    consulta.assert_not_called()
+    repositorio.listar.assert_not_called()
+    dependencias["consultar_gastos_mes"].assert_not_called()
+
+
+def test_consulta_compromissos_periodo_invalido_nao_abre_repositorio(monkeypatch):
+    bot, dependencias = preparar_handler()
+    abertura = Mock()
+    monkeypatch.setattr(telegram_bot, "obter_repositorio_compromissos", abertura)
+    dependencias["interpretar_mensagem"].return_value = {
+        "intencao": "consultar_compromissos",
+        "status": "todos",
+        "periodo": {"tipo": "proximos_dias", "dias": 0},
+    }
+    bot.handler(criar_mensagem("Quais compromissos vencem em breve?"))
+    abertura.assert_not_called()
+    dependencias["consultar_gastos_mes"].assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("texto", "periodo"),
+    [
+        ("Quais compromissos vencem hoje?", {"tipo": "hoje"}),
+        (
+            "Quais compromissos vencem nos próximos 3 dias?",
+            {"tipo": "proximos_dias", "dias": 3},
+        ),
+        (
+            "Quais compromissos vencem dia 16/12/2026?",
+            {"tipo": "data", "data": "16/12/2026"},
+        ),
+        (
+            "Quais compromissos vencem em 16/12/2026 a 20/12/2026?",
+            {"tipo": "intervalo", "inicio": "16/12/2026", "fim": "20/12/2026"},
+        ),
+    ],
+)
+def test_consulta_compromissos_periodo_textual_prevalece_sobre_ia(
+    monkeypatch, texto, periodo
+):
+    repositorio = Mock()
+    bot, dependencias = preparar_handler(repositorio)
+    consulta = Mock(return_value="Resumo")
+    monkeypatch.setattr(telegram_bot, "consultar_compromissos", consulta)
+    monkeypatch.setattr(telegram_bot, "data_atual_bahia", lambda: date(2026, 12, 15))
+    dependencias["interpretar_mensagem"].return_value = {
+        "intencao": "consultar_compromissos",
+        "status": "todos",
+        "periodo": {"tipo": "mes_anterior"},
+    }
+    bot.handler(criar_mensagem(texto))
+    assert consulta.call_args.kwargs["especificacao"] == {"periodo": periodo}
+
+
+def test_consulta_compromissos_conflito_temporal_nao_acessa_repositorio(monkeypatch):
+    repositorio = Mock()
+    bot, dependencias = preparar_handler(repositorio)
+    consulta = Mock()
+    monkeypatch.setattr(telegram_bot, "consultar_compromissos", consulta)
+    dependencias["interpretar_mensagem"].return_value = {
+        "intencao": "consultar_compromissos",
+        "status": "todos",
+    }
+    bot.handler(criar_mensagem("Quais compromissos vencem hoje e nos próximos 7 dias?"))
+    consulta.assert_not_called()
+    repositorio.listar.assert_not_called()
+
+
+def test_consulta_compromissos_falha_repositorio_envia_fallback_seguro(monkeypatch):
+    repositorio = Mock(listar=Mock(side_effect=RuntimeError("falha técnica")))
+    bot, dependencias = preparar_handler(repositorio)
+    monkeypatch.setattr(telegram_bot, "data_atual_bahia", lambda: date(2026, 12, 15))
+    dependencias["interpretar_mensagem"].return_value = {
+        "intencao": "consultar_compromissos",
+        "status": "todos",
+    }
+    bot.handler(criar_mensagem("Quais compromissos tenho?"))
+    repositorio.listar.assert_called_once()
+    assert "falha técnica" not in str(bot.send_message.call_args)
+
+
+def test_repositorio_de_compromissos_usa_planilha_pai_sem_rede(monkeypatch):
+    from financeirane.repositories import compromissos_sheets
+
+    construtor = Mock(return_value=object())
+    monkeypatch.setattr(
+        compromissos_sheets, "RepositorioCompromissosSheets", construtor
+    )
+    planilha_pai = object()
+    planilha = SimpleNamespace(spreadsheet=planilha_pai)
+
+    assert (
+        telegram_bot.obter_repositorio_compromissos(planilha) is construtor.return_value
+    )
+    construtor.assert_called_once_with(planilha_pai)
+
+
+@pytest.mark.parametrize(
+    ("texto", "esperado"),
+    [
+        ("Contas não pagas", "pendente"),
+        ("Todas as contas pendentes", "pendente"),
+        ("Todas as contas pagas", "pago"),
+        ("Todas as contas atrasadas", "atrasados"),
+        ("Todas as contas", "todos"),
+        ("Todas as contas, inclusive as pagas", "todos"),
+        ("Contas pagas", "pago"),
+        ("Contas atrasadas", "atrasados"),
+    ],
+)
+def test_status_compromisso_inequivoco(texto, esperado):
+    assert telegram_bot.status_compromisso_texto(texto) == esperado
+
+
+@pytest.mark.parametrize(
+    "texto",
+    [
+        "Contas pagas e pendentes",
+        "Contas atrasadas e pagas",
+        "Contas não pendentes",
+        "Contas pendentes, mas não atrasadas",
+    ],
+)
+def test_status_compromisso_conflitante_nao_le_repositorio(texto):
+    repositorio = Mock()
+    bot, dependencias = preparar_handler(repositorio)
+    dependencias["interpretar_mensagem"].return_value = {
+        "intencao": "consultar_compromissos",
+        "status": "todos",
+    }
+
+    bot.handler(criar_mensagem(texto))
+
+    assert bot.send_message.call_args.args == (
+        CHAT_ID,
+        telegram_bot.MENSAGEM_STATUS_CONFLITANTE,
+    )
+    repositorio.listar.assert_not_called()
+    dependencias["consultar_gastos_mes"].assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("texto", "status"),
+    [
+        ("Quais compromissos vencem hoje?", "pendente"),
+        ("Quais compromissos vencem nos próximos 3 dias?", "pendente"),
+        ("Quais compromissos pagos vencem hoje?", "pago"),
+        ("Todos os compromissos que vencem hoje", "todos"),
+        ("Quais contas não pagas vencem hoje?", "pendente"),
+    ],
+)
+def test_vencimentos_proximos_respeitam_status_explicito(monkeypatch, texto, status):
+    repositorio = Mock()
+    bot, dependencias = preparar_handler(repositorio)
+    consulta = Mock(return_value="Resumo")
+    monkeypatch.setattr(telegram_bot, "consultar_compromissos", consulta)
+    monkeypatch.setattr(telegram_bot, "data_atual_bahia", lambda: date(2026, 12, 15))
+    dependencias["interpretar_mensagem"].return_value = {
+        "intencao": "consultar_compromissos",
+        "status": "todos",
+        "periodo": {"tipo": "hoje"},
+    }
+
+    bot.handler(criar_mensagem(texto))
+
+    assert consulta.call_args.kwargs["status"] == status
+
+
+@pytest.mark.parametrize(
+    "texto",
+    [
+        "Quais contas paguei hoje?",
+        "Quais contas paguei hoje, independentemente do vencimento?",
+        "Quanto paguei neste mês em compromissos?",
+    ],
+)
+def test_data_de_pagamento_nao_e_confundida_com_vencimento(texto):
+    repositorio = Mock()
+    bot, dependencias = preparar_handler(repositorio)
+    dependencias["interpretar_mensagem"].return_value = {
+        "intencao": "consultar_compromissos",
+        "status": "pago",
+        "periodo": {"tipo": "mes_atual"},
+    }
+
+    bot.handler(criar_mensagem(texto))
+
+    assert bot.send_message.call_args.args == (
+        CHAT_ID,
+        telegram_bot.MENSAGEM_DATA_PAGAMENTO,
+    )
+    repositorio.listar.assert_not_called()
+
+
+def test_contas_com_vencimento_no_mes_e_pagas_sao_consultaveis(monkeypatch):
+    repositorio = Mock()
+    bot, dependencias = preparar_handler(repositorio)
+    consulta = Mock(return_value="Resumo")
+    monkeypatch.setattr(telegram_bot, "consultar_compromissos", consulta)
+    dependencias["interpretar_mensagem"].return_value = {
+        "intencao": "consultar_compromissos",
+        "status": "pago",
+        "periodo": {"tipo": "mes_atual"},
+    }
+    bot.handler(criar_mensagem("Quais contas com vencimento neste mês estão pagas?"))
+    assert consulta.call_args.kwargs["status"] == "pago"
+
+
+@pytest.mark.parametrize(
+    ("texto", "esperado"),
+    [
+        ("Quanto gastei com pagamentos no Pix?", "movimentacao"),
+        ("Quais compromissos tenho?", "compromisso"),
+        ("Gastos e compromissos deste mês", "conflito"),
+        ("Quanto paguei neste mês?", "desconhecida"),
+    ],
+)
+def test_classificacao_de_intencao_quatro_resultados(texto, esperado):
+    assert telegram_bot.tipo_consulta_texto(texto) == esperado
+
+
+def test_consulta_de_gastos_com_filtro_de_pagamento_mantem_fluxo_atual():
+    bot, dependencias = preparar_handler()
+    dependencias["interpretar_mensagem"].return_value = {
+        "intencao": "consultar",
+        "mes": "12",
+        "ano": "2026",
+        "forma_pagamento": "Pix",
+    }
+    bot.handler(criar_mensagem("Quanto gastei com pagamentos no Pix em dezembro?"))
+    dependencias["consultar_gastos_mes"].assert_called_once_with(
+        dependencias["planilha"], "12", "2026", forma_pagamento="Pix"
+    )
+    dependencias["registrar_movimentacao"].assert_not_called()
 
 
 def assert_servicos_nao_foram_chamados(dependencias):
