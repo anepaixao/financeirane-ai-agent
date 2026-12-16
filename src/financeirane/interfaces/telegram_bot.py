@@ -14,16 +14,39 @@ from financeirane.domain.exceptions import (
 )
 from financeirane.domain.periodos_consulta import resolver_intervalo_consulta
 from financeirane.logging_config import duracao_ms, iniciar_medicao, mascarar_id
+from financeirane.services.consulta_compromissos import (
+    consultar_compromissos,
+    validar_consulta_compromissos,
+)
 
 logger = logging.getLogger("main")
 
 MENSAGEM_PERIODO_CONFLITANTE = "Especifique um único período por consulta (por exemplo, um mês ou um intervalo de datas)."
+MENSAGEM_CONSULTA_AMBIGUA = (
+    "Você quer consultar movimentações registradas ou compromissos financeiros?"
+)
+MENSAGEM_STATUS_CONFLITANTE = "Especifique um único estado dos compromissos: pendentes, pagos, atrasados ou todos."
+MENSAGEM_DATA_PAGAMENTO = (
+    "Os compromissos registram vencimento e estado, mas não a data em que foram pagos. "
+    "Você pode consultar quais vencem em um período e estão pagos."
+)
+PADRAO_INTENCAO_MOVIMENTACAO = re.compile(
+    r"\b(?:gastei|recebi|gastos?|receitas?|movimentac(?:ao|oes))\b"
+)
+PADRAO_INTENCAO_COMPROMISSO = re.compile(
+    r"\b(?:compromissos?|contas?\s+a\s+pagar|contas?\s+atrasad[ao]s?|"
+    r"contas?\s+pendentes?|contas?\s+pag[ao]s?|contas?\s+paguei|contas?\s+venc(?:em|e|idas?)|"
+    r"preciso\s+pagar|a\s+pagar|vencem|vence|vencimento|vencer|atrasad[ao]s?|pendentes?)\b"
+)
 PADRAO_MES_ATUAL = re.compile(
     r"\b(?:esse|este|desse|neste|deste|nesse) mes\b|\bmes atual\b"
 )
 PADRAO_MES_ANTERIOR = re.compile(r"\b(?:mes anterior|mes passado)\b")
 PADRAO_ANO_ATUAL = re.compile(r"\b(?:este|esse|neste|desse) ano\b|\bano atual\b")
 PADRAO_ULTIMOS_DIAS = re.compile(r"\bultimos\s+([0-9]+)\s+dias\b")
+PADRAO_PROXIMOS_DIAS = re.compile(r"\bproximos\s+([0-9]+)\s+dias\b")
+PADRAO_VENCIMENTO_HOJE = re.compile(r"\bhoje\b")
+PADRAO_VENCIMENTO_DATA = re.compile(r"\b(?:dia|em)\s+([0-9]{2}/[0-9]{2}/[0-9]{4})\b")
 PADRAO_INTERVALO = re.compile(
     r"(?<![0-9])(?P<inicio>[0-9]{2}/[0-9]{2}/[0-9]{4})"
     r"\s+(?:a|ate|e)\s+"
@@ -138,6 +161,100 @@ def especificacao_periodo_relativo(texto):
     return None
 
 
+def tipo_consulta_texto(texto):
+    normalizado = normalizar_texto_consulta(texto)
+    movimentacao = PADRAO_INTENCAO_MOVIMENTACAO.search(normalizado) is not None
+    compromisso = PADRAO_INTENCAO_COMPROMISSO.search(normalizado) is not None
+    if movimentacao and compromisso:
+        return "conflito"
+    if movimentacao:
+        return "movimentacao"
+    if compromisso:
+        return "compromisso"
+    return "desconhecida"
+
+
+class StatusConflitanteError(EntradaInvalidaError):
+    pass
+
+
+def status_compromisso_texto(texto):
+    normalizado = normalizar_texto_consulta(texto)
+    negacao_pagas = re.search(r"\bnao\s+pag[ao]s?\b", normalizado)
+    negacao_atrasadas = re.search(r"\bnao\s+atrasad[ao]s?\b", normalizado)
+    negacao_pendentes = re.search(r"\bnao\s+pendentes?\b", normalizado)
+    sem_negacoes = re.sub(
+        r"\bnao\s+(?:pag[ao]s?|atrasad[ao]s?|pendentes?)\b", "", normalizado
+    )
+    todos = re.search(r"\b(?:tod[ao]s?|qualquer\s+estado)\b", sem_negacoes)
+    todos_estados = re.search(
+        r"\bqualquer\s+estado\b|\btod[ao]s?\b.*\binclusive\b", sem_negacoes
+    )
+    pendente = bool(negacao_pagas) or bool(
+        re.search(r"\b(?:pendentes?|preciso\s+pagar|a\s+pagar)\b", sem_negacoes)
+    )
+    pago = re.search(r"\bpag[ao]s?\b", sem_negacoes) is not None
+    atrasado = re.search(r"\batrasad[ao]s?\b", sem_negacoes) is not None
+    if negacao_atrasadas or negacao_pendentes:
+        raise StatusConflitanteError(MENSAGEM_STATUS_CONFLITANTE)
+    if todos_estados and not (pendente or atrasado):
+        return "todos"
+    if sum((pendente, pago, atrasado)) > 1 or (
+        todos_estados and (pendente or atrasado)
+    ):
+        raise StatusConflitanteError(MENSAGEM_STATUS_CONFLITANTE)
+    if atrasado:
+        return "atrasados"
+    if pendente:
+        return "pendente"
+    if pago:
+        return "pago"
+    if todos:
+        return "todos"
+    return None
+
+
+def pergunta_data_pagamento_compromisso(texto):
+    normalizado = normalizar_texto_consulta(texto)
+    return bool(
+        re.search(r"\b(?:paguei|pag[ao]s?\s+hoje|pagamentos?)\b", normalizado)
+        and re.search(r"\b(?:hoje|mes|ano|dia|ontem)\b", normalizado)
+    )
+
+
+def especificacao_vencimento_compromisso(texto):
+    periodo_existente = especificacao_periodo_relativo(texto)
+    normalizado = normalizar_texto_consulta(texto)
+    adicionais = []
+    if PADRAO_VENCIMENTO_HOJE.search(normalizado):
+        adicionais.append({"periodo": {"tipo": "hoje"}})
+    for correspondencia in PADRAO_PROXIMOS_DIAS.finditer(normalizado):
+        adicionais.append(
+            {
+                "periodo": {
+                    "tipo": "proximos_dias",
+                    "dias": int(correspondencia.group(1)),
+                }
+            }
+        )
+    if not (periodo_existente and periodo_existente["periodo"]["tipo"] == "intervalo"):
+        for correspondencia in PADRAO_VENCIMENTO_DATA.finditer(normalizado):
+            adicionais.append(
+                {"periodo": {"tipo": "data", "data": correspondencia.group(1)}}
+            )
+    if len(adicionais) + (periodo_existente is not None) > 1:
+        raise PeriodoConflitanteError(MENSAGEM_PERIODO_CONFLITANTE)
+    return adicionais[0] if adicionais else periodo_existente
+
+
+def obter_repositorio_compromissos(planilha):
+    from financeirane.repositories.compromissos_sheets import (
+        RepositorioCompromissosSheets,
+    )
+
+    return RepositorioCompromissosSheets(planilha.spreadsheet)
+
+
 MESES_NOMEADOS = (
     "janeiro",
     "fevereiro",
@@ -250,7 +367,7 @@ def informar_data_numerica_invalida(bot, chat_id, texto):
     return False
 
 
-def registrar_handlers(bot, planilha):
+def registrar_handlers(bot, planilha, repositorio_compromissos=None):
     from financeirane.ai_service import interpretar_mensagem
     from financeirane.config import AUTHORIZED_CHAT_IDS, MAX_MESSAGE_LENGTH
     from financeirane.domain.models import RegistroFinanceiro
@@ -310,6 +427,20 @@ def registrar_handlers(bot, planilha):
                 intencao,
             )
 
+            if intencao in {"consultar", "consultar_compromissos"}:
+                tipo_texto = tipo_consulta_texto(texto)
+                tipo_ia = (
+                    "compromisso"
+                    if intencao == "consultar_compromissos"
+                    else "movimentacao"
+                )
+                if tipo_texto == "conflito" or tipo_texto not in {
+                    "desconhecida",
+                    tipo_ia,
+                }:
+                    bot.send_message(chat_id, MENSAGEM_CONSULTA_AMBIGUA)
+                    return
+
             if intencao == "registrar":
                 dados = aplicar_data_deterministica_registro(texto, dados)
                 resposta = registrar_movimentacao(planilha, dados)
@@ -363,6 +494,50 @@ def registrar_handlers(bot, planilha):
                 )
                 return
 
+            if intencao == "consultar_compromissos":
+                if pergunta_data_pagamento_compromisso(texto):
+                    bot.send_message(chat_id, MENSAGEM_DATA_PAGAMENTO)
+                    return
+                periodo_texto = especificacao_vencimento_compromisso(texto)
+                especificacao = periodo_texto or {
+                    chave: dados[chave]
+                    for chave in ("periodo", "mes", "ano")
+                    if chave in dados
+                }
+                status_texto = status_compromisso_texto(texto)
+                status = status_texto or dados["status"]
+                if status_texto is None and especificacao.get("periodo", {}).get(
+                    "tipo"
+                ) in {"hoje", "proximos_dias"}:
+                    status = "pendente"
+                if status_texto is None and re.search(
+                    r"\b(?:proxim[ao]s?\s+(?:contas?|compromissos?|vencimentos?)|"
+                    r"contas?\s+a\s+pagar)\b",
+                    normalizar_texto_consulta(texto),
+                ):
+                    status = "pendente"
+                data_referencia = data_atual_bahia()
+                validar_consulta_compromissos(
+                    status, especificacao or None, data_referencia
+                )
+                repositorio = (
+                    repositorio_compromissos
+                    if repositorio_compromissos is not None
+                    else obter_repositorio_compromissos(planilha)
+                )
+                resposta = consultar_compromissos(
+                    repositorio,
+                    status=status,
+                    especificacao=especificacao or None,
+                    data_referencia=data_referencia,
+                )
+                bot.send_message(chat_id, resposta, parse_mode="Markdown")
+                logger.info(
+                    "Consulta de compromissos concluída. operacao=consultar_compromissos duracao_ms=%s",
+                    duracao_ms(inicio),
+                )
+                return
+
             bot.send_message(
                 chat_id,
                 "Não consegui entender se você quer registrar ou consultar uma informação.",
@@ -384,6 +559,11 @@ def registrar_handlers(bot, planilha):
             bot.send_message(chat_id, MENSAGEM_PERIODO_CONFLITANTE)
             logger.warning(
                 "Períodos conflitantes na consulta. operacao=resolver_periodo_consulta"
+            )
+        except StatusConflitanteError:
+            bot.send_message(chat_id, MENSAGEM_STATUS_CONFLITANTE)
+            logger.warning(
+                "Estados conflitantes na consulta. operacao=consultar_compromissos"
             )
         except EntradaInvalidaError as exc:
             if informar_data_numerica_invalida(bot, chat_id, texto):

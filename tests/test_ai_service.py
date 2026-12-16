@@ -68,6 +68,38 @@ def json_consulta_valida(**overrides):
     return json.dumps(dados)
 
 
+@pytest.mark.parametrize(
+    "periodo",
+    [None, {"tipo": "hoje"}, {"tipo": "proximos_dias", "dias": 7}],
+)
+def test_consulta_compromissos_aceita_status_e_periodo_opcional(periodo):
+    dados = {"intencao": "consultar_compromissos", "status": "pendente"}
+    if periodo is not None:
+        dados["periodo"] = periodo
+    assert ai_service.validar_resposta_gemini(json.dumps(dados)) == dados
+
+
+@pytest.mark.parametrize(
+    "alteracao",
+    [
+        {"status": "vencido"},
+        {"status": None},
+        {"extra": 1},
+        {"periodo": {"tipo": "data", "data": "31/02/2026"}},
+    ],
+)
+def test_consulta_compromissos_rejeita_payload_invalido(alteracao):
+    dados = {"intencao": "consultar_compromissos", "status": "todos"} | alteracao
+    with pytest.raises(InterpretacaoIAError):
+        ai_service.validar_resposta_gemini(json.dumps(dados))
+
+
+def test_prompt_inclui_intencao_de_compromissos():
+    prompt = ai_service.montar_system_prompt(["Outros"])
+    assert '"consultar_compromissos"' in prompt
+    assert '"proximos_dias"' in prompt
+
+
 def test_montar_system_prompt_inclui_data_categorias_e_estruturas(monkeypatch):
     monkeypatch.setattr(ai_service, "datetime", DataFixa)
 

@@ -53,6 +53,21 @@ from financeirane.domain.periodos_consulta import (
             date(2027, 1, 1),
             (date(2026, 12, 30), date(2027, 1, 1)),
         ),
+        (
+            {"periodo": {"tipo": "hoje"}},
+            date(2026, 12, 15),
+            (date(2026, 12, 15), date(2026, 12, 15)),
+        ),
+        (
+            {"periodo": {"tipo": "proximos_dias", "dias": 3}},
+            date(2026, 12, 31),
+            (date(2026, 12, 31), date(2027, 1, 2)),
+        ),
+        (
+            {"periodo": {"tipo": "data", "data": "29/02/2028"}},
+            date(2026, 12, 15),
+            (date(2028, 2, 29), date(2028, 2, 29)),
+        ),
     ],
 )
 def test_resolver_intervalo_consulta_limites_inclusivos(
@@ -73,6 +88,9 @@ def test_resolver_intervalo_consulta_limites_inclusivos(
         {"periodo": {"tipo": "ultimos_dias", "dias": 0}},
         {"periodo": {"tipo": "ultimos_dias", "dias": True}},
         {"periodo": {"tipo": "ultimos_dias", "dias": 3661}},
+        {"periodo": {"tipo": "proximos_dias", "dias": 0}},
+        {"periodo": {"tipo": "proximos_dias", "dias": True}},
+        {"periodo": {"tipo": "data", "data": "31/02/2026"}},
         {"periodo": {"tipo": "mes_atual", "ano": "2026"}},
         {"periodo": {"tipo": "inesperado"}},
         {"mes": "03", "ano": "2026", "periodo": {"tipo": "mes_atual"}},

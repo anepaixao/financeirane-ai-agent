@@ -21,6 +21,13 @@ from financeirane.config import (
 )
 from financeirane.domain.exceptions import EntradaInvalidaError
 from financeirane.domain.periodos_consulta import intervalo_mes
+from financeirane.formatacao_respostas import (
+    escapar_markdown,
+    montar_resposta_consulta,
+)
+from financeirane.formatacao_respostas import (
+    tamanho_telegram as tamanho_telegram,
+)
 from financeirane.logging_config import duracao_ms, iniciar_medicao
 
 MAX_TENTATIVAS_ESCRITA = 3
@@ -28,7 +35,6 @@ TEMPO_ESPERA_INICIAL = 2
 STATUS_TRANSIENTES = {408, 429, 500, 502, 503, 504}
 logger = logging.getLogger("sheets_service")
 CENTAVOS_POR_REAL = Decimal("100")
-MAX_CARACTERES_TELEGRAM = 4096
 VALOR_BRASILEIRO = re.compile(
     r"(?:[0-9]+(?:,[0-9]{1,2})?|[1-9][0-9]{0,2}(?:\.[0-9]{3})+,[0-9]{1,2})"
 )
@@ -101,63 +107,6 @@ def ler_valor_monetario(valor):
     if not quantia.is_finite() or quantia <= 0:
         raise ValueError("Valor monetário inválido.")
     return quantia
-
-
-def escapar_markdown(texto):
-    return re.sub(r"[\\_*`\[]", lambda match: "\\" + match.group(), texto)
-
-
-def tamanho_telegram(texto):
-    return len(texto.encode("utf-16-le")) // 2
-
-
-def montar_resposta_consulta(cabecalho, filtros, detalhes, rodape, aviso):
-    partes = [cabecalho]
-    if filtros:
-        partes.append(filtros)
-    partes.extend(("\n".join(detalhes), rodape))
-    if aviso:
-        partes.append(aviso)
-    resposta = "\n\n".join(partes)
-    if tamanho_telegram(resposta) <= MAX_CARACTERES_TELEGRAM:
-        return resposta
-
-    selecionados = []
-    for detalhe in detalhes:
-        quantidade = len(selecionados) + 1
-        nota = (
-            f"Exibindo {quantidade} de {len(detalhes)} movimentações válidas; "
-            "listagem reduzida."
-        )
-        partes_reduzidas = [cabecalho]
-        if filtros:
-            partes_reduzidas.append(filtros)
-        partes_reduzidas.append(nota)
-        partes_reduzidas.append("\n".join((*selecionados, detalhe)))
-        partes_reduzidas.append(rodape)
-        if aviso:
-            partes_reduzidas.append(aviso)
-        if tamanho_telegram("\n\n".join(partes_reduzidas)) > MAX_CARACTERES_TELEGRAM:
-            break
-        selecionados.append(detalhe)
-
-    nota = (
-        f"Exibindo {len(selecionados)} de {len(detalhes)} movimentações válidas; "
-        "listagem reduzida."
-    )
-    partes_reduzidas = [cabecalho]
-    if filtros:
-        partes_reduzidas.append(filtros)
-    partes_reduzidas.append(nota)
-    if selecionados:
-        partes_reduzidas.append("\n".join(selecionados))
-    partes_reduzidas.append(rodape)
-    if aviso:
-        partes_reduzidas.append(aviso)
-    resposta = "\n\n".join(partes_reduzidas)
-    if tamanho_telegram(resposta) > MAX_CARACTERES_TELEGRAM:
-        raise EntradaInvalidaError("Resumo da consulta excede o limite do Telegram.")
-    return resposta
 
 
 def normalizar_categoria(categoria):

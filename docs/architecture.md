@@ -202,7 +202,7 @@ O que existe de fato:
 - Interface Telegram e orquestração atual: `src/financeirane/interfaces/telegram_bot.py`.
 - Entry point real: `src/financeirane/main.py`; `main.py` permanece como compatibilidade.
 - Integração com IA: `src/financeirane/ai_service.py`, com wrapper temporário na raiz.
-- Integração com persistência: `src/financeirane/sheets_service.py` para movimentações realizadas, com wrapper temporário na raiz; adaptadores em `src/financeirane/repositories/` para compromissos e receitas previstas, ainda não integrados ao bot.
+- Integração com persistência: `src/financeirane/sheets_service.py` para movimentações realizadas, com wrapper temporário na raiz; adaptadores em `src/financeirane/repositories/` para compromissos e receitas previstas. O bot usa o adaptador de compromissos somente para consultas; receitas previstas ainda não estão integradas.
 - Configuração e observabilidade: `src/financeirane/config.py`, `src/financeirane/logging_config.py`, com wrappers temporários na raiz.
 - Testes automatizados cobrindo fluxos principais e utilitários.
 
@@ -225,7 +225,7 @@ As leituras validam cabeçalhos, formatos, dados do domínio e UUIDs duplicados.
 
 Na criação, `append_row` é chamado uma vez com `value_input_option="RAW"`. Após um timeout, o adaptador relê a aba e procura o UUID original: retorna o registro apenas se os dados corresponderem; se não puder confirmar, lança uma exceção de criação indeterminada que mantém o UUID e o timeout para reconciliação. Não repete automaticamente a escrita. Dados divergentes ou UUID duplicado continuam sendo erros explícitos.
 
-Google Sheets não oferece transações ou atualização condicional atômica por UUID. Entre a conferência da célula e `update`, edições concorrentes podem causar inconsistência; a premissa atual é uma única instância realizando escritas automáticas. Os adaptadores foram testados com mocks e validados de forma controlada na planilha de desenvolvimento na Sprint 4 (PR #30). Eles não foram ligados ao Telegram, Gemini ou à aba de movimentações realizadas.
+Google Sheets não oferece transações ou atualização condicional atômica por UUID. Entre a conferência da célula e `update`, edições concorrentes podem causar inconsistência; a premissa atual é uma única instância realizando escritas automáticas. Os adaptadores foram testados com mocks e validados de forma controlada na planilha de desenvolvimento na Sprint 4 (PR #30). A consulta de compromissos agora usa `RepositorioCompromissosSheets` pelo nome da aba e o caso de uso `services/consulta_compromissos.py`; o Telegram encaminha a intenção interpretada pelo Gemini, mas filtros, atraso, ordenação e soma são resolvidos em Python. Consultas de vencimentos próximos usam `pendente` por padrão, preservando pedidos explícitos por `pago` ou `todos`; estados contraditórios pedem esclarecimento antes da leitura. O modelo não contém data efetiva de pagamento, portanto perguntas sobre essa data não são respondidas pelo vencimento. A classificação de intenção e estado reconhece padrões comuns, sem pretender interpretar toda linguagem natural. O repositório é aberto somente ao consultar compromissos, em modo de leitura. Cadastro e alteração de compromissos, bem como receitas previstas, ainda não estão integrados ao Telegram; `Movimentações` permanece separada. Esta extensão da Sprint 5 não foi implantada em produção.
 
 ## Dependências Externas
 
