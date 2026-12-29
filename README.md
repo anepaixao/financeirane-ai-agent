@@ -317,7 +317,7 @@ A soma das parcelas é exatamente igual a R$ 100,00. As linhas de uma compra par
 
 O Google Sheets não oferece transação real nem rollback. A escrita em lote melhora a atomicidade no nível da aplicação, mas não substitui uma transação de banco de dados.
 
-## ▶ Como executar
+## Como executar
 
 Com o ambiente virtual ativo:
 
