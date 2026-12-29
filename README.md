@@ -2,7 +2,7 @@
 
 > Bot financeiro pessoal com IA para registrar e consultar movimentações pelo Telegram.
 
-## 🧾 Descrição do projeto
+## Descrição do projeto
 
 FinanceirAne é um agente financeiro pessoal integrado ao Telegram. O bot interpreta mensagens em linguagem natural com Google Gemini, transforma a intenção do usuário em dados estruturados, valida esses dados no domínio da aplicação e registra ou consulta movimentações em uma planilha do Google Sheets.
 
@@ -18,7 +18,7 @@ As mensagens, valores, IDs e credenciais apresentados nesta documentação são 
 | Próxima etapa | V2 |
 | Repositório | `financeirane-ai-agent` |
 
-## 🎯 Objetivo
+## Objetivo
 
 Reduzir o atrito de registrar finanças pessoais em planilhas. Em vez de abrir o Google Sheets e preencher linhas manualmente, a pessoa envia mensagens como:
 
@@ -34,7 +34,7 @@ comprei uma cadeira de 600 reais em 4 vezes
 
 A FinanceirAne interpreta a mensagem, valida os campos e grava os dados de forma organizada.
 
-## ✨ Principais funcionalidades
+## Principais funcionalidades
 
 - Registro de gastos e receitas por texto livre no Telegram.
 - Consulta de gastos por mês e ano.
@@ -53,7 +53,7 @@ A FinanceirAne interpreta a mensagem, valida os campos e grava os dados de forma
 - Inicialização do bot organizada em funções testáveis.
 - Base inicial de testes automatizados com pytest.
 
-## 🏗️ Arquitetura atual
+## Arquitetura atual
 
 ```text
 Usuário no Telegram
@@ -100,7 +100,7 @@ A FinanceirAne pode ser executada localmente durante o desenvolvimento ou em uma
 
 As credenciais permanecem armazenadas localmente na máquina/instância e não fazem parte do repositório.
 
-## 🧰 Tecnologias utilizadas
+## Tecnologias utilizadas
 
 | Camada | Tecnologia |
 | --- | --- |
@@ -113,7 +113,7 @@ As credenciais permanecem armazenadas localmente na máquina/instância e não f
 | Testes | `pytest` e `unittest.mock` |
 | Infraestrutura do MVP | Oracle Cloud Infrastructure + Ubuntu Linux |
 
-## 📁 Estrutura do projeto
+## Estrutura do projeto
 
 ```text
 .
@@ -159,7 +159,7 @@ As credenciais permanecem armazenadas localmente na máquina/instância e não f
 └── README.md
 ```
 
-## ✅ Pré-requisitos
+## Pré-requisitos
 
 - Python 3.10 ou superior.
 - Conta no Telegram.
@@ -169,7 +169,7 @@ As credenciais permanecem armazenadas localmente na máquina/instância e não f
 - Conta de serviço do Google Cloud com arquivo JSON de credenciais.
 - Planilha compartilhada com o e-mail da conta de serviço.
 
-## ⚙️ Instalação
+## Instalação
 
 Clone o repositório:
 
@@ -203,7 +203,7 @@ Instale os hooks de pre-commit:
 python -m pre_commit install
 ```
 
-## 🔐 Configuração do `.env`
+## Configuração do `.env`
 
 Crie um arquivo `.env` na raiz do projeto usando `.env.example` como referência:
 
@@ -227,7 +227,7 @@ LOG_LEVEL=INFO
 
 Nunca use valores reais no `.env.example`. O arquivo `.env` local não deve ser versionado.
 
-## 🤖 Como obter o `TELEGRAM_TOKEN`
+## Como obter o `TELEGRAM_TOKEN`
 
 1. Abra o Telegram.
 2. Procure por `@BotFather`.
@@ -257,7 +257,7 @@ ou:
 /meu_id
 ```
 
-## 🧠 Como obter o `GEMINI_API_KEY`
+## Como obter o `GEMINI_API_KEY`
 
 1. Acesse o Google AI Studio.
 2. Crie ou selecione uma chave de API para Gemini.
@@ -274,7 +274,7 @@ Para verificar os modelos disponíveis para a chave configurada:
 python scripts/teste_gemini.py
 ```
 
-## 📊 Como configurar o Google Sheets
+## Como configurar o Google Sheets
 
 1. Crie um projeto no Google Cloud.
 2. Habilite a Google Sheets API.
@@ -317,7 +317,7 @@ A soma das parcelas é exatamente igual a R$ 100,00. As linhas de uma compra par
 
 O Google Sheets não oferece transação real nem rollback. A escrita em lote melhora a atomicidade no nível da aplicação, mas não substitui uma transação de banco de dados.
 
-## ▶️ Como executar
+## ▶ Como executar
 
 Com o ambiente virtual ativo:
 
@@ -347,7 +347,7 @@ quanto eu tenho para pagar este mês?
 quanto gastei em junho de 2026?
 ```
 
-## 🧪 Como executar os testes
+## Como executar os testes
 
 A base de testes usa pytest.
 
@@ -415,7 +415,7 @@ python -m py_compile main.py ai_service.py sheets_service.py models.py validator
 
 O CI executa `ruff check .`, `ruff format --check .` e `pytest`.
 
-## 🔒 Como funciona a autorização por `AUTHORIZED_CHAT_IDS`
+## Como funciona a autorização por `AUTHORIZED_CHAT_IDS`
 
 `AUTHORIZED_CHAT_IDS` define quais usuários podem interagir com o bot. A variável aceita IDs numéricos separados por vírgula:
 
@@ -433,7 +433,7 @@ Se o ID não estiver em `AUTHORIZED_CHAT_IDS`, a mensagem é ignorada. Nesse cas
 
 Se `AUTHORIZED_CHAT_IDS` estiver vazio, o bot registra um aviso em log e ignora mensagens de todos os usuários.
 
-## 🔁 Fluxo simplificado do bot
+## Fluxo simplificado do bot
 
 ```text
 1. Usuário envia mensagem no Telegram
@@ -446,7 +446,7 @@ Se `AUTHORIZED_CHAT_IDS` estiver vazio, o bot registra um aviso em log e ignora 
 8. financeirane.interfaces.telegram_bot envia a resposta ao usuário no Telegram
 ```
 
-## 🛡️ Boas práticas
+## Boas práticas
 
 - Não versione `.env`.
 - Não versione `credenciais.json`.
@@ -462,7 +462,7 @@ Se `AUTHORIZED_CHAT_IDS` estiver vazio, o bot registra um aviso em log e ignora 
 
 O `.gitignore` já cobre arquivos sensíveis e artefatos locais comuns, incluindo `.env`, `credenciais.json`, `venv/`, caches Python, `.pytest_cache/` e arquivos `.pyc`.
 
-## 📋 Logs e observabilidade
+## Logs e observabilidade
 
 A FinanceirAne usa o módulo `logging` da biblioteca padrão. Os logs são enviados para stdout/stderr, o que funciona bem com `systemd` e `journald` em uma instância Ubuntu na Oracle Cloud Infrastructure.
 
@@ -488,7 +488,7 @@ Política de logs:
 - preservar stack trace em erros inesperados com `logger.exception`;
 - não registrar mensagens completas do usuário, descrições financeiras, valores financeiros, tokens, chaves, credenciais, resposta bruta do Gemini ou conteúdo completo da planilha.
 
-## ⚠️ Limitações atuais
+## Limitações atuais
 
 - O Google Sheets não oferece transações reais nem rollback.
 - A interpretação depende da resposta do Gemini e das regras do prompt.
@@ -498,7 +498,7 @@ Política de logs:
 - Ainda não há suporte multiusuário completo.
 - Ainda não há integração contínua configurada no repositório.
 
-## 🗺️ Roadmap
+## Roadmap
 
 | Versão | Foco | Status |
 | --- | --- | --- |
@@ -506,7 +506,7 @@ Política de logs:
 | V2 | Testes automatizados com pytest, integração contínua com GitHub Actions, tratamento específico de exceções e melhorias na experiência do Telegram. | Em evolução |
 | V3 | Relatórios e análises financeiras, dashboard interativo, observabilidade e avaliação futura de banco de dados relacional. | Planejado |
 
-## 🤝 Contribuição
+## Contribuição
 
 Este projeto é pessoal e de portfólio, mas sugestões são bem-vindas. Para contribuir:
 
